@@ -5,7 +5,7 @@ import sys
 
 from dotenv import load_dotenv
 
-from bot.config import ConfigError, Settings, load_settings
+from bot.config import ConfigError, Settings, load_settings, persona_status_line
 from bot.db import Database
 from bot.modules import enabled_cogs
 
@@ -29,6 +29,7 @@ def run_check(settings: Settings) -> int:
     names = ", ".join(enabled_cogs(enable_recruit=settings.enable_recruit, enable_schedule=settings.enable_schedule))
     ids = ", ".join(str(guild_id) for guild_id in sorted(settings.allowed_guild_ids))
     print("設定は問題ありません。")
+    print(persona_status_line(settings))
     print(f"モデル: {settings.xai_model}")
     print(f"許可サーバー: {ids}")
     print(f"有効なモジュール: {names}")

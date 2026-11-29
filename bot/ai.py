@@ -27,6 +27,19 @@ _IMAGE_LIMIT_MESSAGE = "今日の絵はここまでだよ。また明日にし�
 _DRAW_LINE = "描いたよ。"
 MAX_CITATION_LINKS = 5
 _reply_user: contextvars.ContextVar[int] = contextvars.ContextVar("ayako_reply_user", default=0)
+_on_search: contextvars.ContextVar = contextvars.ContextVar("ayako_on_search", default=None)
+SEARCH_ACKS = (
+    "ちょっと調べてみるね",
+    "今調べてみるね",
+    "調べてみるね",
+    "ちょっと見てくるね",
+    "確認してみるね",
+)
+_PREAMBLE_PREFIXES = SEARCH_ACKS + (
+    "今まとめて見るね",
+    "まとめてみるね",
+    "ちょっとまとめるね",
+)
 MAX_IMAGE_PROMPT_CHARS = 1000
 
 IMAGE_FUNCTION = {
@@ -58,6 +71,44 @@ class ChatReply:
     text: str
     image: bytes | None = None
     filename: str = "ayako.png"
+    searched: bool = False
+
+
+def search_ack(seed: str) -> str:
+    total = sum(ord(char) for char in seed) or len(SEARCH_ACKS)
+    return SEARCH_ACKS[total % len(SEARCH_ACKS)]
+
+
+def strip_search_preamble(text: str) -> str:
+    """Drop a leading 'I'll go look' line once a real search has started."""
+    cleaned = text.strip()
+    for _ in range(3):
+        if not cleaned:
+            break
+        first, sep, rest = cleaned.partition("\n")
+        candidate = first.strip()
+        matched = False
+        for prefix in sorted(_PREAMBLE_PREFIXES, key=len, reverse=True):
+            if candidate == prefix or candidate.startswith(prefix):
+                tail = candidate[len(prefix) :].lstrip(" 。！!、,")
+                cleaned = "\n".join(part for part in (tail, rest) if part).strip()
+                matched = True
+                break
+        if not matched:
+            break
+        if sep:
+            continue
+    return cleaned
+
+
+def system_instruction(messages: list[dict]) -> str:
+    for message in messages:
+        if message.get("role") != "system":
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return content
+    return ""
 
 
 def finalize_answer(content: str | None, finish_reason: str | None) -> str:
@@ -86,6 +137,69 @@ def request_tools(settings: Settings) -> list[dict]:
     if settings.enable_image_gen:
         tools.append(IMAGE_FUNCTION)
     return tools
+
+
+def is_search_event(event) -> bool:
+    etype = str(_get(event, "type") or "")
+    if etype.startswith("response.web_search_call"):
+        return True
+    if "x_search" in etype:
+        return True
+    item = _get(event, "item")
+    if item is None:
+        item = _get(event, "output_item")
+    itype = str(_get(item, "type") or "")
+    if itype == "web_search_call":
+        return True
+    name = str(_get(item, "name") or _get(event, "name") or "")
+    call_id = str(_get(item, "call_id") or _get(item, "id") or "")
+    if name in {"web_search", "x_search", "x_keyword_search", "x_semantic_search", "x_user_search", "x_thread_fetch"}:
+        return True
+    if itype == "custom_tool_call" and (name.startswith("x_") or call_id.startswith("xs_")):
+        return True
+    return False
+
+
+def _is_event_stream(obj) -> bool:
+    if obj is None or isinstance(obj, (str, bytes, dict)):
+        return False
+    if _get(obj, "output_text") is not None or _get(obj, "output") is not None:
+        return False
+    return hasattr(obj, "__iter__")
+
+
+def consume_response(created, on_search) -> tuple[object, bool]:
+    """Return the final response and whether a search tool started."""
+    if not _is_event_stream(created):
+        return created, False
+    searched = False
+    deltas: list[str] = []
+    final = None
+    for event in created:
+        etype = str(_get(event, "type") or "")
+        if etype in {"response.failed", "error"}:
+            raise AIError(_ERROR_MESSAGE)
+        if not searched and is_search_event(event):
+            searched = True
+            if on_search is not None:
+                on_search()
+        if etype == "response.output_text.delta":
+            delta = _get(event, "delta")
+            if isinstance(delta, str):
+                deltas.append(delta)
+        if etype in {"response.completed", "response.incomplete"}:
+            final = _get(event, "response") or event
+    if final is None:
+        final = {"output_text": "".join(deltas), "output": [], "status": "completed", "citations": []}
+    elif deltas and not response_output_text(final).strip():
+        if isinstance(final, dict):
+            final["output_text"] = "".join(deltas)
+        else:
+            try:
+                final.output_text = "".join(deltas)
+            except Exception:
+                final = {"output_text": "".join(deltas), "output": _get(final, "output") or [], "status": "completed"}
+    return final, searched
 
 
 def message_has_images(messages: list[dict]) -> bool:
@@ -245,6 +359,11 @@ class GrokClient:
             enable_web_search=settings.enable_web_search,
             enable_x_search=settings.enable_x_search,
         )
+        instruction = system_instruction(messages)
+        if instruction:
+            # Same text as the system input item. xAI keeps this as the system
+            # prompt across server-side tool turns.
+            kwargs["instructions"] = instruction
         if tools:
             kwargs["tools"] = tools
         if search:
@@ -327,15 +446,27 @@ class GrokClient:
             raise AIError(_ERROR_MESSAGE) from None
         return data, filename_for_bytes(data)
 
-    def _complete_blocking(self, messages: list[dict], user_id: int | None = None) -> ChatReply:
+    def _complete_blocking(self, messages: list[dict], user_id: int | None = None, on_search=None) -> ChatReply:
         if user_id is None:
             user_id = _reply_user.get()
+        if on_search is None:
+            on_search = _on_search.get()
+        kwargs = self._request_kwargs(messages)
+        kwargs["stream"] = True
         try:
-            response = self._client.responses.create(**self._request_kwargs(messages))
+            created = self._client.responses.create(**kwargs)
         except Exception as exc:
+            raise self._map_api_error(exc) from None
+        try:
+            response, searched = consume_response(created, on_search)
+        except Exception as exc:
+            if isinstance(exc, AIError):
+                raise
             raise self._map_api_error(exc) from None
 
         raw = response_output_text(response).strip()
+        if searched:
+            raw = strip_search_preamble(raw)
         finish = "length" if response_was_truncated(response) else "stop"
         prompt = image_prompt_from_response(response) if self._settings.enable_image_gen else None
         if prompt:
@@ -343,13 +474,19 @@ class GrokClient:
             caption = raw or _DRAW_LINE
             if finish == "length":
                 caption = finalize_answer(caption, finish)
-            return ChatReply(text=append_citations(caption, citation_urls(response)), image=image, filename=filename)
+            return ChatReply(
+                text=append_citations(caption, citation_urls(response)),
+                image=image,
+                filename=filename,
+                searched=searched,
+            )
 
         text = finalize_answer(raw, finish)
-        return ChatReply(text=append_citations(text, citation_urls(response)))
+        return ChatReply(text=append_citations(text, citation_urls(response)), searched=searched)
 
-    async def respond(self, messages: list[dict], *, user_id: int) -> ChatReply:
+    async def respond(self, messages: list[dict], *, user_id: int, on_search=None) -> ChatReply:
         token = _reply_user.set(user_id)
+        search_token = _on_search.set(on_search)
         try:
             result = await asyncio.wait_for(
                 asyncio.to_thread(self._complete_blocking, messages),
@@ -360,6 +497,7 @@ class GrokClient:
             raise AIError(_TIMEOUT_MESSAGE) from None
         finally:
             _reply_user.reset(token)
+            _on_search.reset(search_token)
         if isinstance(result, ChatReply):
             return result
         return ChatReply(text=str(result))

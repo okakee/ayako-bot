@@ -48,6 +48,7 @@ class Settings:
     image_gen_daily_limit: int
     allowed_guild_ids: frozenset[int]
     system_prompt: str
+    persona_source: str
     max_context_messages: int
     max_context_chars: int
     recent_channel_messages: int
@@ -101,7 +102,8 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         xai_image_model=_text(env, "XAI_IMAGE_MODEL", "grok-imagine-image-2.0"),
         image_gen_daily_limit=_int(env, "IMAGE_GEN_DAILY_LIMIT", 20, minimum=1, maximum=200),
         allowed_guild_ids=_guild_ids(env.get("ALLOWED_GUILD_IDS", "")),
-        system_prompt=_system_prompt(env),
+        system_prompt=(_loaded := _system_prompt(env))[0],
+        persona_source=_loaded[1],
         max_context_messages=_int(env, "MAX_CONTEXT_MESSAGES", 12, minimum=1, maximum=40),
         max_context_chars=_int(env, "MAX_CONTEXT_CHARS", 12000, minimum=500, maximum=100000),
         recent_channel_messages=_int(env, "RECENT_CHANNEL_MESSAGES", 8, minimum=0, maximum=30),
@@ -140,20 +142,25 @@ def _text(env: dict[str, str], key: str, default: str) -> str:
     return value or default
 
 
-def _system_prompt(env: dict[str, str]) -> str:
+def persona_status_line(settings: Settings) -> str:
+    """Source only. Never include the prompt text."""
+    return f"人格: {settings.persona_source}"
+
+
+def _system_prompt(env: dict[str, str]) -> tuple[str, str]:
     inline = env.get("SYSTEM_PROMPT", "").strip()
     if inline:
-        return inline
+        return inline, f"SYSTEM_PROMPT ({len(inline)}文字)"
     path = env.get("SYSTEM_PROMPT_FILE", "").strip()
     if not path:
-        return DEFAULT_SYSTEM_PROMPT.strip()
+        return DEFAULT_SYSTEM_PROMPT.strip(), "内蔵デフォルト"
     file = Path(path)
     if not file.is_file():
         raise ConfigError(f"SYSTEM_PROMPT_FILE が見つかりません: {path}")
     text = file.read_text(encoding="utf-8").strip()
     if not text:
         raise ConfigError("SYSTEM_PROMPT_FILE が空です。")
-    return text
+    return text, f"{file.name} ({len(text)}文字)"
 
 
 def _guild_ids(raw: str) -> frozenset[int]:

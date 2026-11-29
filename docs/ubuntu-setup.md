@@ -103,12 +103,15 @@ sudo chmod 600 /opt/ayako-bot/.env
 sudo chown ayako:ayako /opt/ayako-bot/.env
 ```
 
+`.env.example` の `SYSTEM_PROMPT_FILE` は空だよ。コピーしただけでは人格ファイルは読まれず、内蔵の口調になる。`SYSTEM_PROMPT` は空のままにして、`SYSTEM_PROMPT_FILE=persona.txt` を入れる。`SYSTEM_PROMPT` に文章があると、ファイルよりそちらが優先される。
+
 編集するとき、必須と今の運用に合わせた値は次の形にするよ。`DISCORD_TOKEN` と `XAI_API_KEY` だけ、自分で見た値を入れてね。
 
 ```text
 DISCORD_TOKEN=
 XAI_API_KEY=
 ALLOWED_GUILD_IDS=123456789012345678
+SYSTEM_PROMPT=
 SYSTEM_PROMPT_FILE=persona.txt
 XAI_BASE_URL=https://api.x.ai/v1
 XAI_MODEL=grok-4.7
@@ -137,7 +140,9 @@ sudo chown ayako:ayako /opt/ayako-bot/persona.txt
 
 ## 3. 動作確認して常駐させる
 
-まず設定のチェック、つぎ前面で起動するよ。`設定は問題ありません。` と `ログインしました` が出たら成功。止めるときは Ctrl+C。
+まず設定のチェック、つぎ前面で起動するよ。`設定は問題ありません。` の次に `人格: persona.txt (文字数)` が出れば、ファイルを読んでいる。`人格: 内蔵デフォルト` のときは `SYSTEM_PROMPT_FILE` が空だよ。`ログインしました` が出たら成功。止めるときは Ctrl+C。
+
+描いた絵を投稿するには、ボットのロールに **Attach Files**（ファイルを添付）が要る。招待時に付けていなければ、サーバー設定のロールでオンにする。
 
 ```bash
 cd /opt/ayako-bot
@@ -182,15 +187,7 @@ sudo journalctl -u ayako -f
 
 ### アップデート手順
 
-`/opt/ayako-bot` で、コードを引いて依存を入れ直し、サービスを再起動する。
-
-```bash
-git pull
-pip install -r requirements.txt
-sudo systemctl restart ayako-bot
-```
-
-このガイドで作ったユニット名は `ayako` だよ。そのときは `sudo systemctl restart ayako` にする。`git pull` と `pip` はユーザー ayako で実行する（下のコマンド）。`.env` や `persona.txt`、`data/` は git に入っていないのでそのまま残る。
+コードを引いて依存を入れ直し、サービスを再起動する。`git` と `pip` はユーザー ayako で実行する。ユニット名は `ayako`。`.env` や `persona.txt`、`data/` は git に入っていないのでそのまま残る。
 
 ```bash
 sudo -u ayako git -C /opt/ayako-bot pull
@@ -240,6 +237,27 @@ sudo systemctl enable --now ayako-health.timer
 ```
 
 ## 詰まったとき
+
+### ペルソナが反映されない
+
+`.env.example` は `SYSTEM_PROMPT_FILE` が空だよ。コピーしただけだと内蔵の口調になる。`SYSTEM_PROMPT` に文章があると、ファイルよりそちらが優先される。
+
+```bash
+sudo grep -E '^SYSTEM_PROMPT' /opt/ayako-bot/.env
+sudo ls -l /opt/ayako-bot/persona.txt
+```
+
+`SYSTEM_PROMPT` は空、`SYSTEM_PROMPT_FILE=persona.txt` にして、`persona.txt` が `/opt/ayako-bot/persona.txt` にあることを確かめる。直したら再起動する。
+
+```bash
+sudo systemctl restart ayako
+```
+
+起動ログと `python -m bot --check` は、中身を出さずに読み込み元だけを書く。`人格: persona.txt (文字数)` ならファイル、`人格: 内蔵デフォルト` ならファイルは使っていない。
+
+```bash
+sudo journalctl -u ayako -n 50 --no-pager
+```
 
 Ubuntu 26 の `sudo` は sudo-rs だよ。`/etc/sudoers.d/100-oracle-cloud-agent-users` について、ワイルドカードや `requiretty` の警告が出ても害はない。従来の sudo に戻すときは、次で `sudo.ws` を選ぶ。
 

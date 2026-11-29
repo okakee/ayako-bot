@@ -9,7 +9,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.ai import AIError, ChatReply
+from bot.ai import AIError, ChatReply, search_ack
 from bot.config import guild_allowed
 from bot.context import (
     build_api_messages,
@@ -122,6 +122,11 @@ class ChatCog(commands.Cog):
             return
         async with message.channel.typing():
             try:
+                async def send_ack(ack: str) -> None:
+                    await deliver_channel(
+                        message.channel, ack, reply_to=message, allowed_mentions=SILENT_MENTIONS
+                    )
+
                 reply = await self._compose(
                     channel=message.channel,
                     user_id=message.author.id,
@@ -129,6 +134,7 @@ class ChatCog(commands.Cog):
                     text=text,
                     skip_message_id=message.id,
                     images=images,
+                    on_search=self._search_hook(send_ack, text or str(message.id)),
                 )
             except AIError as exc:
                 await deliver_channel(
@@ -245,6 +251,10 @@ class ChatCog(commands.Cog):
                 if not question and images.accepted == 0:
                     await interaction.followup.send(_IMAGE_UNREADABLE if images.unreadable else "質問を書いてください。")
                     return
+
+                async def send_ack(ack: str) -> None:
+                    await interaction.followup.send(ack, allowed_mentions=SILENT_MENTIONS)
+
                 reply = await self._compose(
                     channel=channel,
                     user_id=interaction.user.id,
@@ -252,6 +262,7 @@ class ChatCog(commands.Cog):
                     text=question,
                     skip_message_id=None,
                     images=images,
+                    on_search=self._search_hook(send_ack, question or str(interaction.user.id)),
                 )
         except AIError as exc:
             await interaction.followup.send(exc.user_message)
@@ -313,6 +324,7 @@ class ChatCog(commands.Cog):
         text: str,
         skip_message_id: int | None,
         images: ImageBatch | None = None,
+        on_search=None,
     ) -> ChatReply:
         settings = self.bot.settings
         history = await self.bot.db.get_turns(channel.id, user_id, limit=max(settings.max_context_messages * 2, 1))
@@ -335,7 +347,7 @@ class ChatCog(commands.Cog):
             images=batch.data_urls or None,
             allow_image_tool=settings.enable_image_gen,
         )
-        reply = await self.bot.ai.respond(messages, user_id=user_id)
+        reply = await self.bot.ai.respond(messages, user_id=user_id, on_search=on_search)
         visible = reply.text
         if batch.unreadable:
             visible = f"{visible}\n一部の画像は読めなかったよ。"
@@ -346,7 +358,20 @@ class ChatCog(commands.Cog):
             memory_user_text(text, batch.accepted),
             visible,
         )
-        return ChatReply(text=visible, image=reply.image, filename=reply.filename)
+        return ChatReply(text=visible, image=reply.image, filename=reply.filename, searched=reply.searched)
+
+    def _search_hook(self, send, seed: str):
+        loop = asyncio.get_running_loop()
+        ack = search_ack(seed)
+
+        def on_search() -> None:
+            future = asyncio.run_coroutine_threadsafe(send(ack), loop)
+            try:
+                future.result(timeout=20)
+            except Exception:
+                log.warning("検索のあいづちを送れませんでした", exc_info=True)
+
+        return on_search
 
     async def _images_from_message(self, message: discord.Message) -> ImageBatch:
         attachments = list(message.attachments)

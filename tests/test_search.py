@@ -166,6 +166,7 @@ def test_readme_documents_the_search_switches():
         assert name in readme
         assert name in example
     assert "アップデート手順" in guide
-    assert "sudo systemctl restart ayako-bot" in guide
+    assert "sudo systemctl restart ayako" in guide
+    assert "sudo -u ayako git -C /opt/ayako-bot pull" in guide
     assert "web_search" in readme
     assert "x_search" in readme

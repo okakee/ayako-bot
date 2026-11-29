@@ -37,6 +37,7 @@ def test_defaults_are_a_general_japanese_assistant():
     assert settings.enable_schedule is False
     assert settings.timezone == "Asia/Tokyo"
     assert settings.gateway_watchdog_seconds == 120
+    assert settings.persona_source == "内蔵デフォルト"
     assert "アシスタント" in settings.system_prompt
     assert "ゲーム" not in settings.system_prompt
     assert enabled_cogs(enable_recruit=False, enable_schedule=False) == ["chat"]
@@ -49,8 +50,10 @@ def test_prompt_file_and_env_priority(tmp_path):
     path.write_text("ファイルの人格\n", encoding="utf-8")
     from_file = load_settings(_env(SYSTEM_PROMPT_FILE=str(path)))
     assert from_file.system_prompt == "ファイルの人格"
+    assert from_file.persona_source == f"persona.txt ({len('ファイルの人格')}文字)"
     both = load_settings(_env(SYSTEM_PROMPT="環境変数", SYSTEM_PROMPT_FILE=str(path)))
     assert both.system_prompt == "環境変数"
+    assert both.persona_source.startswith("SYSTEM_PROMPT (")
     with pytest.raises(ConfigError, match="SYSTEM_PROMPT_FILE"):
         load_settings(_env(SYSTEM_PROMPT_FILE=str(tmp_path / "missing.txt")))
 

@@ -11,7 +11,7 @@ from bot.ai import GrokClient
 from bot.cogs.chat import ChatCog
 from bot.cogs.recruit import RecruitCog, RecruitView
 from bot.cogs.schedule import PollView, ScheduleCog
-from bot.config import Settings, guild_allowed
+from bot.config import Settings, guild_allowed, persona_status_line
 from bot.db import AsyncDatabase, Database
 from bot.guards import rejection_message
 from bot.ratelimit import SlidingWindowLimiter
@@ -219,6 +219,7 @@ def run_bot(settings: Settings) -> int:
     if settings.enable_schedule:
         modules += ", schedule"
     log.info("モジュール: %s", modules)
+    log.info("%s", persona_status_line(settings))
     log.info(
         "モデル: %s（reasoning=%s web_search=%s x_search=%s max_tool_calls=%s image=%s）",
         settings.xai_model,
