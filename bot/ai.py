@@ -28,12 +28,26 @@ _DRAW_LINE = "描いたよ。"
 MAX_CITATION_LINKS = 5
 _reply_user: contextvars.ContextVar[int] = contextvars.ContextVar("ayako_reply_user", default=0)
 _on_search: contextvars.ContextVar = contextvars.ContextVar("ayako_on_search", default=None)
+_on_image: contextvars.ContextVar = contextvars.ContextVar("ayako_on_image", default=None)
 SEARCH_ACKS = (
     "ちょっと調べてみるね",
     "今調べてみるね",
     "調べてみるね",
     "ちょっと見てくるね",
     "確認してみるね",
+)
+IMAGE_ACKS = (
+    "描くね。",
+    "描いてみるね。",
+    "今描くね。",
+)
+_DRAW_PROMISES = (
+    "描くね",
+    "描いてみるね",
+    "今描くね",
+    "描いておくね",
+    "描いとくね",
+    "描いてみる",
 )
 _PREAMBLE_PREFIXES = SEARCH_ACKS + (
     "今まとめて見るね",
@@ -77,6 +91,18 @@ class ChatReply:
 def search_ack(seed: str) -> str:
     total = sum(ord(char) for char in seed) or len(SEARCH_ACKS)
     return SEARCH_ACKS[total % len(SEARCH_ACKS)]
+
+
+def image_ack(seed: str) -> str:
+    total = sum(ord(char) for char in seed) or len(IMAGE_ACKS)
+    return IMAGE_ACKS[total % len(IMAGE_ACKS)]
+
+
+def is_draw_promise(text: str) -> bool:
+    body = text.strip().strip("。.!！ 　")
+    if not body or "\n" in body or len(body) > 40:
+        return False
+    return any(body == phrase or body.startswith(phrase) for phrase in _DRAW_PROMISES)
 
 
 def strip_search_preamble(text: str) -> str:
@@ -168,13 +194,141 @@ def _is_event_stream(obj) -> bool:
     return hasattr(obj, "__iter__")
 
 
-def consume_response(created, on_search) -> tuple[object, bool]:
-    """Return the final response and whether a search tool started."""
+class _FunctionCall:
+    def __init__(self) -> None:
+        self.name = ""
+        self.call_id = ""
+        self.arguments = ""
+        self.arguments_done = False
+        self.item_id = ""
+
+
+def _remember_call(calls: dict[str, _FunctionCall], *, item_id: str = "", output_index=None) -> _FunctionCall:
+    found: _FunctionCall | None = None
+    keys: list[str] = []
+    if item_id:
+        keys.append(f"id:{item_id}")
+    if output_index is not None:
+        keys.append(f"idx:{output_index}")
+    for key in keys:
+        if key in calls:
+            found = calls[key]
+            break
+    if found is None:
+        found = _FunctionCall()
+    if item_id:
+        found.item_id = item_id
+        calls[f"id:{item_id}"] = found
+    if output_index is not None:
+        calls[f"idx:{output_index}"] = found
+    if not keys:
+        calls[f"anon:{id(found)}"] = found
+    return found
+
+
+def _note_function_item(calls: dict[str, _FunctionCall], event, item) -> None:
+    if str(_get(item, "type") or "") != "function_call":
+        return
+    call = _remember_call(
+        calls,
+        item_id=str(_get(item, "id") or ""),
+        output_index=_get(event, "output_index"),
+    )
+    name = _get(item, "name")
+    if isinstance(name, str) and name:
+        call.name = name
+    call_id = _get(item, "call_id")
+    if isinstance(call_id, str) and call_id:
+        call.call_id = call_id
+    arguments = _get(item, "arguments")
+    if isinstance(arguments, str) and arguments.strip() and not call.arguments_done:
+        call.arguments = arguments
+    if str(_get(event, "type") or "").endswith(".done") and isinstance(arguments, str) and arguments.strip():
+        call.arguments = arguments
+        call.arguments_done = True
+
+
+def _assembled_calls(calls: dict[str, _FunctionCall]) -> list[_FunctionCall]:
+    ordered: list[_FunctionCall] = []
+    seen: set[int] = set()
+    for call in calls.values():
+        if id(call) in seen:
+            continue
+        seen.add(id(call))
+        if call.name or call.arguments:
+            ordered.append(call)
+    return ordered
+
+
+def _merge_output(final, calls: list[_FunctionCall]) -> dict:
+    output = []
+    seen_ids: set[str] = set()
+    for item in _get(final, "output") or []:
+        if str(_get(item, "type") or "") != "function_call":
+            output.append(item)
+            continue
+        call_id = str(_get(item, "call_id") or _get(item, "id") or "")
+        arguments = _get(item, "arguments")
+        if not isinstance(arguments, str):
+            arguments = ""
+        for call in calls:
+            same = (call_id and call_id in {call.call_id, call.item_id}) or (
+                call.name and call.name == _get(item, "name") and not arguments.strip()
+            )
+            if same and call.arguments.strip():
+                arguments = call.arguments
+                break
+        if call_id:
+            seen_ids.add(call_id)
+        output.append(
+            {
+                "type": "function_call",
+                "name": _get(item, "name") or "",
+                "arguments": arguments,
+                "call_id": _get(item, "call_id") or "",
+                "id": _get(item, "id") or "",
+            }
+        )
+    for call in calls:
+        identity = call.call_id or call.item_id
+        if identity and identity in seen_ids:
+            continue
+        if not call.name and not call.arguments:
+            continue
+        if identity:
+            seen_ids.add(identity)
+        output.append(
+            {
+                "type": "function_call",
+                "name": call.name,
+                "arguments": call.arguments,
+                "call_id": call.call_id,
+                "id": call.item_id,
+            }
+        )
+    text = response_output_text(final) if final is not None else ""
+    return {
+        "output_text": text,
+        "output": output,
+        "citations": _get(final, "citations") or [],
+        "status": _get(final, "status") or "completed",
+        "incomplete_details": _get(final, "incomplete_details"),
+    }
+
+
+def consume_response(created, on_search, on_image=None) -> tuple[object, bool]:
+    """Return the final response and whether a search tool started.
+
+    Function-call arguments often arrive only as delta/done events. The text
+    in response.completed is not a substitute for those events.
+    """
     if not _is_event_stream(created):
         return created, False
     searched = False
+    image_noted = False
     deltas: list[str] = []
     final = None
+    calls: dict[str, _FunctionCall] = {}
     for event in created:
         etype = str(_get(event, "type") or "")
         if etype in {"response.failed", "error"}:
@@ -183,6 +337,36 @@ def consume_response(created, on_search) -> tuple[object, bool]:
             searched = True
             if on_search is not None:
                 on_search()
+        item = _get(event, "item")
+        if item is None:
+            item = _get(event, "output_item")
+        if item is not None and etype in {"response.output_item.added", "response.output_item.done"}:
+            _note_function_item(calls, event, item)
+        if etype == "response.function_call_arguments.delta":
+            call = _remember_call(
+                calls,
+                item_id=str(_get(event, "item_id") or ""),
+                output_index=_get(event, "output_index"),
+            )
+            delta = _get(event, "delta")
+            if isinstance(delta, str) and not call.arguments_done:
+                call.arguments += delta
+        if etype == "response.function_call_arguments.done":
+            call = _remember_call(
+                calls,
+                item_id=str(_get(event, "item_id") or ""),
+                output_index=_get(event, "output_index"),
+            )
+            arguments = _get(event, "arguments")
+            if isinstance(arguments, str) and arguments:
+                call.arguments = arguments
+            call.arguments_done = True
+        if not image_noted and on_image is not None:
+            for call in _assembled_calls(calls):
+                if call.name == "generate_image":
+                    image_noted = True
+                    on_image()
+                    break
         if etype == "response.output_text.delta":
             delta = _get(event, "delta")
             if isinstance(delta, str):
@@ -191,15 +375,10 @@ def consume_response(created, on_search) -> tuple[object, bool]:
             final = _get(event, "response") or event
     if final is None:
         final = {"output_text": "".join(deltas), "output": [], "status": "completed", "citations": []}
-    elif deltas and not response_output_text(final).strip():
-        if isinstance(final, dict):
-            final["output_text"] = "".join(deltas)
-        else:
-            try:
-                final.output_text = "".join(deltas)
-            except Exception:
-                final = {"output_text": "".join(deltas), "output": _get(final, "output") or [], "status": "completed"}
-    return final, searched
+    merged = _merge_output(final, _assembled_calls(calls))
+    if deltas and not str(merged.get("output_text") or "").strip():
+        merged["output_text"] = "".join(deltas)
+    return merged, searched
 
 
 def message_has_images(messages: list[dict]) -> bool:
@@ -420,6 +599,7 @@ class GrokClient:
         day = self._today()
         if not self._image_budget.reserve(user_id, day):
             raise AIError(_IMAGE_LIMIT_MESSAGE)
+        log.info("generate_image を呼びます prompt_len=%s", len(cleaned))
         model = self._settings.xai_image_model
         extra: dict = {"resolution": "1k"}
         if "imagine-image-2" in model:
@@ -433,6 +613,7 @@ class GrokClient:
                 extra_body=extra,
             )
         except Exception as exc:
+            log.exception("generate_image に失敗しました prompt_len=%s", len(cleaned))
             if not isinstance(exc, APIStatusError) or not _is_moderation(exc):
                 self._image_budget.release(user_id, day)
             raise self._map_api_error(exc) from None
@@ -446,11 +627,33 @@ class GrokClient:
             raise AIError(_ERROR_MESSAGE) from None
         return data, filename_for_bytes(data)
 
-    def _complete_blocking(self, messages: list[dict], user_id: int | None = None, on_search=None) -> ChatReply:
+    def _complete_blocking(
+        self,
+        messages: list[dict],
+        user_id: int | None = None,
+        on_search=None,
+        on_image=None,
+    ) -> ChatReply:
         if user_id is None:
             user_id = _reply_user.get()
         if on_search is None:
             on_search = _on_search.get()
+        if on_image is None:
+            on_image = _on_image.get()
+        image_sent = False
+
+        def notify_image() -> None:
+            nonlocal image_sent
+            if image_sent:
+                return
+            image_sent = True
+            if on_image is None:
+                return
+            try:
+                on_image()
+            except Exception:
+                log.exception("絵のあいづちに失敗しました")
+
         kwargs = self._request_kwargs(messages)
         kwargs["stream"] = True
         try:
@@ -458,10 +661,11 @@ class GrokClient:
         except Exception as exc:
             raise self._map_api_error(exc) from None
         try:
-            response, searched = consume_response(created, on_search)
+            response, searched = consume_response(created, on_search, notify_image)
         except Exception as exc:
             if isinstance(exc, AIError):
                 raise
+            log.exception("Responses の読み取りに失敗しました")
             raise self._map_api_error(exc) from None
 
         raw = response_output_text(response).strip()
@@ -470,23 +674,33 @@ class GrokClient:
         finish = "length" if response_was_truncated(response) else "stop"
         prompt = image_prompt_from_response(response) if self._settings.enable_image_gen else None
         if prompt:
-            image, filename = self.generate_image_blocking(prompt, user_id)
-            caption = raw or _DRAW_LINE
+            log.info("generate_image ツールを受け取りました prompt_len=%s", len(prompt))
+            notify_image()
+            caption = _DRAW_LINE if not raw or is_draw_promise(raw) else raw
             if finish == "length":
                 caption = finalize_answer(caption, finish)
+            try:
+                image, filename = self.generate_image_blocking(prompt, user_id)
+            except Exception:
+                log.exception("generate_image ツールの実行に失敗しました prompt_len=%s", len(prompt))
+                raise
             return ChatReply(
                 text=append_citations(caption, citation_urls(response)),
                 image=image,
                 filename=filename,
                 searched=searched,
             )
+        if self._settings.enable_image_gen and is_draw_promise(raw):
+            log.warning("絵の関数呼び出しが無く、約束だけの返事でした")
+            raise AIError("ごめん、絵にできなかった。もう一回頼んでくれる？")
 
         text = finalize_answer(raw, finish)
         return ChatReply(text=append_citations(text, citation_urls(response)), searched=searched)
 
-    async def respond(self, messages: list[dict], *, user_id: int, on_search=None) -> ChatReply:
+    async def respond(self, messages: list[dict], *, user_id: int, on_search=None, on_image=None) -> ChatReply:
         token = _reply_user.set(user_id)
         search_token = _on_search.set(on_search)
+        image_token = _on_image.set(on_image)
         try:
             result = await asyncio.wait_for(
                 asyncio.to_thread(self._complete_blocking, messages),
@@ -498,6 +712,7 @@ class GrokClient:
         finally:
             _reply_user.reset(token)
             _on_search.reset(search_token)
+            _on_image.reset(image_token)
         if isinstance(result, ChatReply):
             return result
         return ChatReply(text=str(result))

@@ -98,10 +98,12 @@ sudo -u ayako mkdir -p /opt/ayako-bot/data
 
 ```bash
 sudo -u ayako cp /opt/ayako-bot/.env.example /opt/ayako-bot/.env
-sudo -u ayako nano /opt/ayako-bot/.env
+sudo -u ayako vim /opt/ayako-bot/.env
 sudo chmod 600 /opt/ayako-bot/.env
 sudo chown ayako:ayako /opt/ayako-bot/.env
 ```
+
+`vim` では `i` で編集して、Esc のあと `:wq` で保存して終了する。
 
 `.env.example` の `SYSTEM_PROMPT_FILE` は空だよ。コピーしただけでは人格ファイルは読まれず、内蔵の口調になる。`SYSTEM_PROMPT` は空のままにして、`SYSTEM_PROMPT_FILE=persona.txt` を入れる。`SYSTEM_PROMPT` に文章があると、ファイルよりそちらが優先される。
 
@@ -134,7 +136,7 @@ XAI_VISION_MODEL=
 `persona.txt` はリポジトリに入っていない。`.env` の隣、リポジトリのルートに置く。この手順では `/opt/ayako-bot/persona.txt` で、`.env` の `SYSTEM_PROMPT_FILE=persona.txt` と組み合わせる。自分で書いていい。`SYSTEM_PROMPT` も書いてあると、こっちが優先されるよ。
 
 ```bash
-sudo -u ayako nano /opt/ayako-bot/persona.txt
+sudo -u ayako vim /opt/ayako-bot/persona.txt
 sudo chown ayako:ayako /opt/ayako-bot/persona.txt
 ```
 

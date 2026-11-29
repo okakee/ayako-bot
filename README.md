@@ -240,10 +240,12 @@ sudo usermod -aG docker "$USER"
 
 ```bash
 cp .env.example .env
-nano .env
+vim .env
 docker compose up -d --build
 docker compose logs -f
 ```
+
+`vim` では `i` で編集して、Esc のあと `:wq` で保存して終了する。
 
 `restart: unless-stopped` なので、サーバーが再起動してもボットは戻ります。SQLite は `./data` にあり、コンテナを作り直しても残ります。Discord との接続が約2分戻らないときも、ボット自身が終了し、この設定で起動し直します。
 
@@ -260,7 +262,7 @@ cd /opt/discord-bot
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env
-nano .env
+vim .env
 ```
 
 `deploy/discord-bot.service` を `/etc/systemd/system/discord-bot.service` にコピーし、パスが `/opt/discord-bot` でなければ書き換えます。

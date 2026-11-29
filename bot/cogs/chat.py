@@ -9,7 +9,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.ai import AIError, ChatReply, search_ack
+from bot.ai import AIError, ChatReply, image_ack, search_ack
 from bot.config import guild_allowed
 from bot.context import (
     build_api_messages,
@@ -135,6 +135,7 @@ class ChatCog(commands.Cog):
                     skip_message_id=message.id,
                     images=images,
                     on_search=self._search_hook(send_ack, text or str(message.id)),
+                    on_image=self._image_hook(send_ack, text or str(message.id)),
                 )
             except AIError as exc:
                 await deliver_channel(
@@ -263,6 +264,7 @@ class ChatCog(commands.Cog):
                     skip_message_id=None,
                     images=images,
                     on_search=self._search_hook(send_ack, question or str(interaction.user.id)),
+                    on_image=self._image_hook(send_ack, question or str(interaction.user.id)),
                 )
         except AIError as exc:
             await interaction.followup.send(exc.user_message)
@@ -325,6 +327,7 @@ class ChatCog(commands.Cog):
         skip_message_id: int | None,
         images: ImageBatch | None = None,
         on_search=None,
+        on_image=None,
     ) -> ChatReply:
         settings = self.bot.settings
         history = await self.bot.db.get_turns(channel.id, user_id, limit=max(settings.max_context_messages * 2, 1))
@@ -347,7 +350,7 @@ class ChatCog(commands.Cog):
             images=batch.data_urls or None,
             allow_image_tool=settings.enable_image_gen,
         )
-        reply = await self.bot.ai.respond(messages, user_id=user_id, on_search=on_search)
+        reply = await self.bot.ai.respond(messages, user_id=user_id, on_search=on_search, on_image=on_image)
         visible = reply.text
         if batch.unreadable:
             visible = f"{visible}\n一部の画像は読めなかったよ。"
@@ -372,6 +375,19 @@ class ChatCog(commands.Cog):
                 log.warning("検索のあいづちを送れませんでした", exc_info=True)
 
         return on_search
+
+    def _image_hook(self, send, seed: str):
+        loop = asyncio.get_running_loop()
+        ack = image_ack(seed)
+
+        def on_image() -> None:
+            future = asyncio.run_coroutine_threadsafe(send(ack), loop)
+            try:
+                future.result(timeout=20)
+            except Exception:
+                log.warning("絵のあいづちを送れませんでした", exc_info=True)
+
+        return on_image
 
     async def _images_from_message(self, message: discord.Message) -> ImageBatch:
         attachments = list(message.attachments)
