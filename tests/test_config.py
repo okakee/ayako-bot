@@ -29,6 +29,7 @@ def test_defaults_are_a_general_japanese_assistant():
     assert settings.enable_recruit is False
     assert settings.enable_schedule is False
     assert settings.timezone == "Asia/Tokyo"
+    assert settings.gateway_watchdog_seconds == 120
     assert "アシスタント" in settings.system_prompt
     assert "ゲーム" not in settings.system_prompt
     assert enabled_cogs(enable_recruit=False, enable_schedule=False) == ["chat"]

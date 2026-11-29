@@ -144,13 +144,13 @@ class ChatCog(commands.Cog):
                     ephemeral=True,
                 )
                 return
-            count = self.bot.db.clear_channel(channel_id)
+            count = await self.bot.db.clear_channel(channel_id)
             await interaction.response.send_message(
                 f"このチャンネルの会話メモリを消しました（{count}件）。",
                 ephemeral=True,
             )
             return
-        count = self.bot.db.clear_user(channel_id, interaction.user.id)
+        count = await self.bot.db.clear_user(channel_id, interaction.user.id)
         await interaction.response.send_message(f"あなたの会話メモリを消しました（{count}件）。", ephemeral=True)
 
     @app_commands.command(name="ヘルプ", description="このボットの使い方を表示します")
@@ -200,7 +200,7 @@ class ChatCog(commands.Cog):
 
     async def _compose(self, *, channel, user_id: int, author_name: str, text: str, skip_message_id: int | None) -> str:
         settings = self.bot.settings
-        history = self.bot.db.get_turns(channel.id, user_id, limit=max(settings.max_context_messages * 2, 1))
+        history = await self.bot.db.get_turns(channel.id, user_id, limit=max(settings.max_context_messages * 2, 1))
         history = trim_history(
             history,
             max_messages=settings.max_context_messages,
@@ -215,7 +215,7 @@ class ChatCog(commands.Cog):
             user_text=text,
         )
         answer = await self.bot.ai.complete(messages)
-        self.bot.db.add_exchange(channel.id, user_id, author_name, text, answer)
+        await self.bot.db.add_exchange(channel.id, user_id, author_name, text, answer)
         return answer
 
     async def _recent(self, channel, skip_message_id: int | None) -> list[tuple[str, str]]:

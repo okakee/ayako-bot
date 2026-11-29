@@ -221,7 +221,7 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-`restart: unless-stopped` なので、サーバーが再起動してもボットは戻ります。SQLite は `./data` にあり、コンテナを作り直しても残ります。
+`restart: unless-stopped` なので、サーバーが再起動してもボットは戻ります。SQLite は `./data` にあり、コンテナを作り直しても残ります。Discord との接続が約2分戻らないときも、ボット自身が終了し、この設定で起動し直します。
 
 止めるときは `docker compose stop`、設定を変えて入れ直すときは `docker compose up -d --build` です。
 
@@ -280,6 +280,7 @@ Always Free の Ampere（ARM）Ubuntu インスタンスがよく使われます
 | 募集や日程のコマンドが無い | `ENABLE_RECRUIT` / `ENABLE_SCHEDULE` が `true` か。変えたら再起動 |
 | イベントが作れない | 招待時に Manage Events を付けたか。ボットのロールがそのチャンネルで拒否されていないか。結果の投稿は権限が無くても行われます |
 | リマインドが来ない | その時刻にボットが起動していたか。開始から `REMINDER_GRACE_MINUTES`（初期値30分）を過ぎると、遅れた通知は送りません |
+| 返事のあとボットだけオフラインで、プロセスは残っている | ゲートウェイが約2分（`GATEWAY_WATCHDOG_SECONDS`）戻らないと、プロセスは終了コード 1 で終わります。Docker の `restart` や systemd の `Restart=always` が起動し直します。ログに「ゲートウェイから切断」または「終了します」が出ます |
 | 時刻がずれる | `TIMEZONE=Asia/Tokyo` か |
 
 ログの場所は、手元ならターミナル、Docker なら `docker compose logs -f`、systemd なら `journalctl -u discord-bot -f` です。

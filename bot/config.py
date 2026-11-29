@@ -57,6 +57,7 @@ class Settings:
     timezone: str
     db_path: str
     log_level: str
+    gateway_watchdog_seconds: float
 
     def zone(self) -> ZoneInfo:
         return ZoneInfo(self.timezone)
@@ -107,6 +108,9 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         timezone=timezone,
         db_path=_text(env, "DB_PATH", "data/bot.db"),
         log_level=_log_level(env),
+        gateway_watchdog_seconds=_float(
+            env, "GATEWAY_WATCHDOG_SECONDS", 120.0, minimum=30.0, maximum=600.0
+        ),
     )
 
 

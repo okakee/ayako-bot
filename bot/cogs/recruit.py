@@ -44,7 +44,9 @@ class JoinButton(discord.ui.Button):
         self.recruit_id = recruit_id
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await _mutate(interaction, self.recruit_id, lambda rec: join_recruitment(rec, interaction.user.id, interaction.user.display_name))
+        user_id = interaction.user.id
+        name = interaction.user.display_name
+        await _mutate(interaction, self.recruit_id, lambda rec: join_recruitment(rec, user_id, name))
 
 
 class LeaveButton(discord.ui.Button):
@@ -57,7 +59,8 @@ class LeaveButton(discord.ui.Button):
         self.recruit_id = recruit_id
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await _mutate(interaction, self.recruit_id, lambda rec: leave_recruitment(rec, interaction.user.id))
+        user_id = interaction.user.id
+        await _mutate(interaction, self.recruit_id, lambda rec: leave_recruitment(rec, user_id))
 
 
 class CloseButton(discord.ui.Button):
@@ -73,7 +76,9 @@ class CloseButton(discord.ui.Button):
         await _mutate(
             interaction,
             self.recruit_id,
-            lambda rec: close_recruitment(rec, user_id=interaction.user.id, is_manager=can_manage(interaction)),
+            lambda rec, user_id=interaction.user.id, is_manager=can_manage(interaction): close_recruitment(
+                rec, user_id=user_id, is_manager=is_manager
+            ),
         )
 
 
@@ -82,10 +87,10 @@ async def _mutate(interaction: discord.Interaction, recruit_id: int, mutator) ->
         return
     bot = interaction.client
     try:
-        rec, notice = bot.db.mutate_recruitment(recruit_id, mutator)
+        rec, notice = await bot.db.mutate_recruitment(recruit_id, mutator)
     except ActionError as exc:
         if exc.code == "closed":
-            current = bot.db.get_recruitment(recruit_id)
+            current = await bot.db.get_recruitment(recruit_id)
             if current is not None and not interaction.response.is_done():
                 embed = embed_from_dict(recruitment_embed(current, bot.tz))
                 try:
@@ -152,7 +157,7 @@ class RecruitCog(commands.Cog):
             message = exc.message if isinstance(exc, (TimeParseError, ActionError)) else str(exc)
             await interaction.response.send_message(message, ephemeral=True)
             return
-        rec = self.bot.db.create_recruitment(rec)
+        rec = await self.bot.db.create_recruitment(rec)
         view = RecruitView(rec.id)
         embed = embed_from_dict(recruitment_embed(rec, self.bot.tz))
         await interaction.response.send_message(embed=embed, view=view)
@@ -161,30 +166,30 @@ class RecruitCog(commands.Cog):
         except discord.HTTPException:
             log.warning("募集メッセージのIDを保存できませんでした id=%s", rec.id)
             return
-        self.bot.db.set_recruitment_message(rec.id, posted.channel.id, posted.id)
+        await self.bot.db.set_recruitment_message(rec.id, posted.channel.id, posted.id)
 
     async def dispatch_reminders(self) -> int:
         now = datetime.now(timezone.utc)
         settings = self.bot.settings
-        due = self.bot.db.list_due_recruitments(now, settings.reminder_lead, settings.reminder_grace)
+        due = await self.bot.db.list_due_recruitments(now, settings.reminder_lead, settings.reminder_grace)
         sent = 0
         for rec in due:
             if not rec.participants or rec.id is None:
                 continue
             channel = await resolve_channel(self.bot, rec.channel_id)
             if channel is None:
-                self.bot.db.mark_recruitment_reminded(rec.id)
+                await self.bot.db.mark_recruitment_reminded(rec.id)
                 log.warning("募集 %s のチャンネルが見つからないので通知をやめます", rec.id)
                 continue
             try:
                 await channel.send(recruitment_reminder_text(rec, self.bot.tz))
             except discord.Forbidden:
-                self.bot.db.mark_recruitment_reminded(rec.id)
+                await self.bot.db.mark_recruitment_reminded(rec.id)
                 log.warning("募集 %s のチャンネルに書けないので通知をやめます", rec.id)
                 continue
             except discord.HTTPException:
                 log.warning("募集 %s の通知に失敗したので、次の確認でやり直します", rec.id)
                 continue
-            self.bot.db.mark_recruitment_reminded(rec.id)
+            await self.bot.db.mark_recruitment_reminded(rec.id)
             sent += 1
         return sent

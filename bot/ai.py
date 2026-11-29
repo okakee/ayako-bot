@@ -1,8 +1,9 @@
 """OpenAI-compatible client for the xAI Grok API."""
 
+import asyncio
 import logging
 
-from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 from bot.config import Settings
 
@@ -29,15 +30,18 @@ def finalize_answer(content: str | None, finish_reason: str | None) -> str:
 class GrokClient:
     def __init__(self, settings: Settings):
         self._settings = settings
-        self._client = AsyncOpenAI(
+        # Sync client, called via asyncio.to_thread. A stuck socket in the async
+        # client blocks the loop, so discord.py cannot heartbeat or reconnect.
+        self._client = OpenAI(
             api_key=settings.xai_api_key,
             base_url=settings.xai_base_url,
             timeout=settings.xai_timeout_seconds,
+            max_retries=1,
         )
 
-    async def complete(self, messages: list[dict[str, str]]) -> str:
+    def _complete_blocking(self, messages: list[dict[str, str]]) -> str:
         try:
-            response = await self._client.chat.completions.create(
+            response = self._client.chat.completions.create(
                 model=self._settings.xai_model,
                 messages=messages,  # type: ignore[arg-type]
                 max_tokens=self._settings.xai_max_tokens,
@@ -62,3 +66,13 @@ class GrokClient:
         choice = response.choices[0]
         content = choice.message.content if choice.message else None
         return finalize_answer(content, choice.finish_reason)
+
+    async def complete(self, messages: list[dict[str, str]]) -> str:
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self._complete_blocking, messages),
+                timeout=self._settings.xai_timeout_seconds,
+            )
+        except TimeoutError:
+            log.warning("Grok API exceeded the asyncio timeout")
+            raise AIError("応答がタイムアウトしました。しばらくしてからもう一度試してください。") from None

@@ -12,9 +12,10 @@ from bot.cogs.chat import ChatCog
 from bot.cogs.recruit import RecruitCog, RecruitView
 from bot.cogs.schedule import PollView, ScheduleCog
 from bot.config import Settings, guild_allowed
+from bot.db import AsyncDatabase, Database
 from bot.guards import rejection_message
-from bot.db import Database
 from bot.ratelimit import SlidingWindowLimiter
+from bot.watchdog import ConnectionWatchdog
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ class AssistantTree(app_commands.CommandTree):
 
 
 class AssistantBot(commands.Bot):
-    def __init__(self, settings: Settings, db: Database, ai: GrokClient, limiter: SlidingWindowLimiter):
+    def __init__(self, settings: Settings, db: AsyncDatabase, ai: GrokClient, limiter: SlidingWindowLimiter):
         intents = discord.Intents.default()
         intents.message_content = True
         super().__init__(
@@ -56,17 +57,25 @@ class AssistantBot(commands.Bot):
         self.tz = settings.zone()
         self._synced = False
         self._reminder_task: asyncio.Task | None = None
+        self._watchdog: ConnectionWatchdog | None = None
+
+    def start_watchdog(self) -> None:
+        if self._watchdog is not None:
+            return
+        self._watchdog = ConnectionWatchdog(self, timeout=self.settings.gateway_watchdog_seconds)
+        self._watchdog.start()
+        log.info("接続ウォッチドッグ: %.0f秒", self.settings.gateway_watchdog_seconds)
 
     async def setup_hook(self) -> None:
         await self.add_cog(ChatCog(self))
         if self.settings.enable_recruit:
             await self.add_cog(RecruitCog(self))
-            for rec in self.db.list_open_recruitments():
+            for rec in await self.db.list_open_recruitments():
                 if rec.id is not None:
                     self.add_view(RecruitView(rec.id))
         if self.settings.enable_schedule:
             await self.add_cog(ScheduleCog(self))
-            for poll in self.db.list_open_polls():
+            for poll in await self.db.list_open_polls():
                 if poll.id is not None:
                     self.add_view(PollView.from_poll(poll))
         self.tree.error(self._on_app_command_error)
@@ -85,6 +94,12 @@ class AssistantBot(commands.Bot):
         if self._reminder_task is None or self._reminder_task.done():
             self._reminder_task = asyncio.create_task(self._reminder_loop())
 
+    async def on_disconnect(self) -> None:
+        log.warning(
+            "Discordゲートウェイから切断されました。約%.0f秒以内に戻らなければ終了します。",
+            self.settings.gateway_watchdog_seconds,
+        )
+
     async def on_message(self, message: discord.Message) -> None:
         # Mentions are handled by ChatCog. Prefix commands are intentionally unused.
         return
@@ -99,6 +114,8 @@ class AssistantBot(commands.Bot):
             log.exception("退出に失敗しました: %s", guild.id)
 
     async def close(self) -> None:
+        if self._watchdog is not None:
+            self._watchdog.stop()
         task = self._reminder_task
         if task is not None:
             task.cancel()
@@ -107,7 +124,7 @@ class AssistantBot(commands.Bot):
             except asyncio.CancelledError:
                 pass
         await super().close()
-        self.db.close()
+        await self.db.close()
 
     async def _leave_unauthorized(self) -> None:
         for guild in list(self.guilds):
@@ -182,12 +199,12 @@ class AssistantBot(commands.Bot):
             log.warning("エラーメッセージを送れませんでした")
 
 
-def build_bot(settings: Settings, db: Database, ai: GrokClient, limiter: SlidingWindowLimiter) -> AssistantBot:
+def build_bot(settings: Settings, db: AsyncDatabase, ai: GrokClient, limiter: SlidingWindowLimiter) -> AssistantBot:
     return AssistantBot(settings, db, ai, limiter)
 
 
 def run_bot(settings: Settings) -> int:
-    db = Database(settings.db_path)
+    db = AsyncDatabase(Database(settings.db_path))
     ai = GrokClient(settings)
     limiter = SlidingWindowLimiter(
         user_limit=settings.rate_limit_user_count,
@@ -203,6 +220,7 @@ def run_bot(settings: Settings) -> int:
         modules += ", schedule"
     log.info("モジュール: %s", modules)
     log.info("モデル: %s（reasoning=%s）", settings.xai_model, settings.xai_reasoning_effort)
+    bot.start_watchdog()
     try:
         bot.run(settings.discord_token, log_handler=None)
     except discord.LoginFailure:
@@ -215,4 +233,7 @@ def run_bot(settings: Settings) -> int:
             "Message Content Intent がオフです。Developer Portal の Bot ページでオンにして、もう一度起動してください。"
         )
         return 1
+    finally:
+        if bot._watchdog is not None:
+            bot._watchdog.stop()
     return 0

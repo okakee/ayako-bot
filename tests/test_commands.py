@@ -6,7 +6,7 @@ from bot.cogs.chat import ChatCog
 from bot.cogs.recruit import RecruitCog, RecruitView
 from bot.cogs.schedule import PollView, ScheduleCog
 from bot.config import load_settings
-from bot.db import Database
+from bot.db import AsyncDatabase, Database
 from bot.logic.poll import new_poll, parse_slot_list
 from bot.logic.recruit import new_recruitment
 from bot.ratelimit import SlidingWindowLimiter
@@ -76,7 +76,7 @@ def test_setup_loads_enabled_modules_and_restores_views(tmp_path):
         )
     )
     limiter = SlidingWindowLimiter(user_limit=2, user_window=60, channel_limit=5, channel_window=60)
-    bot = build_bot(settings, db, ai=None, limiter=limiter)
+    bot = build_bot(settings, AsyncDatabase(db), ai=None, limiter=limiter)
     asyncio.run(bot.setup_hook())
     assert bot.get_cog("ChatCog") is not None
     assert bot.get_cog("RecruitCog") is not None

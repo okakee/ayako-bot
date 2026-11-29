@@ -1,5 +1,6 @@
 """SQLite persistence for memory, recruitments, polls, and reminders."""
 
+import asyncio
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -488,6 +489,27 @@ class Database:
             """,
             [(poll.id, vote.slot_index, vote.user_id, vote.display_name) for vote in poll.votes],
         )
+
+
+class AsyncDatabase:
+    """Run SQLite off the Discord event loop.
+
+    A blocking query or a lock wait on the loop thread stalls gateway
+    heartbeats. discord.py then cannot finish reconnecting.
+    """
+
+    def __init__(self, database: Database):
+        self._database = database
+
+    def __getattr__(self, name: str):
+        attr = getattr(self._database, name)
+        if name.startswith("_") or not callable(attr):
+            return attr
+
+        async def run(*args, **kwargs):
+            return await asyncio.to_thread(attr, *args, **kwargs)
+
+        return run
 
 
 class _Transaction:

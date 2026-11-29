@@ -87,13 +87,15 @@ async def _vote(interaction: discord.Interaction, poll_id: int, slot_index: int)
         return
     bot = interaction.client
     try:
-        poll, notice = bot.db.mutate_poll(
+        user_id = interaction.user.id
+        name = interaction.user.display_name
+        poll, notice = await bot.db.mutate_poll(
             poll_id,
-            lambda poll: toggle_vote(poll, slot_index, interaction.user.id, interaction.user.display_name),
+            lambda poll: toggle_vote(poll, slot_index, user_id, name),
         )
     except ActionError as exc:
         if exc.code == "closed":
-            current = bot.db.get_poll(poll_id)
+            current = await bot.db.get_poll(poll_id)
             if current is not None and not interaction.response.is_done():
                 embed = embed_from_dict(poll_embed(current, bot.tz))
                 try:
@@ -119,7 +121,7 @@ async def _tally(interaction: discord.Interaction, poll_id: int) -> None:
     if await reject_if_not_allowed(interaction):
         return
     bot = interaction.client
-    poll = bot.db.get_poll(poll_id)
+    poll = await bot.db.get_poll(poll_id)
     if poll is None:
         await interaction.response.send_message("投票が見つかりません。", ephemeral=True)
         return
@@ -141,7 +143,7 @@ async def _open_confirm_menu(interaction: discord.Interaction, poll_id: int) -> 
     if await reject_if_not_allowed(interaction):
         return
     bot = interaction.client
-    poll = bot.db.get_poll(poll_id)
+    poll = await bot.db.get_poll(poll_id)
     if poll is None:
         await interaction.response.send_message("投票が見つかりません。", ephemeral=True)
         return
@@ -174,12 +176,14 @@ async def finalize_poll(interaction: discord.Interaction, poll_id: int, slot_ind
         return
     bot = interaction.client
     try:
-        poll, _label = bot.db.mutate_poll(
+        user_id = interaction.user.id
+        is_manager = can_manage(interaction)
+        poll, _label = await bot.db.mutate_poll(
             poll_id,
             lambda poll: confirm_poll(
                 poll,
-                user_id=interaction.user.id,
-                is_manager=can_manage(interaction),
+                user_id=user_id,
+                is_manager=is_manager,
                 slot_index=slot_index,
             ),
         )
@@ -194,7 +198,7 @@ async def finalize_poll(interaction: discord.Interaction, poll_id: int, slot_ind
         and poll.id is not None
         and decision_covers_reminder(slot.start_at, datetime.now(timezone.utc), lead=bot.settings.reminder_lead)
     ):
-        bot.db.mark_poll_reminded(poll.id)
+        await bot.db.mark_poll_reminded(poll.id)
         poll.reminded = True
 
     embed = embed_from_dict(poll_embed(poll, bot.tz))
@@ -248,7 +252,7 @@ async def _maybe_create_event(interaction: discord.Interaction, poll) -> str:
     except discord.HTTPException:
         log.warning("イベント作成に失敗しました poll=%s", poll.id, exc_info=True)
         return "イベントは作れませんでした。開始時刻が近すぎるか、権限が足りない可能性があります。"
-    interaction.client.db.set_poll_event(poll.id, event.id)
+    await interaction.client.db.set_poll_event(poll.id, event.id)
     poll.event_id = event.id
     return "Discordのイベントも作りました。"
 
@@ -291,7 +295,7 @@ class ScheduleCog(commands.Cog):
         except ActionError as exc:
             await interaction.response.send_message(exc.message, ephemeral=True)
             return
-        poll = self.bot.db.create_poll(poll)
+        poll = await self.bot.db.create_poll(poll)
         view = PollView.from_poll(poll)
         embed = embed_from_dict(poll_embed(poll, self.bot.tz))
         await interaction.response.send_message(embed=embed, view=view)
@@ -300,14 +304,14 @@ class ScheduleCog(commands.Cog):
         except discord.HTTPException:
             log.warning("投票メッセージのIDを保存できませんでした id=%s", poll.id)
             return
-        self.bot.db.set_poll_message(poll.id, posted.channel.id, posted.id)
+        await self.bot.db.set_poll_message(poll.id, posted.channel.id, posted.id)
 
     @app_commands.command(name="日程集計", description="このチャンネルの最新の日程調整の集計を見ます")
     @app_commands.guild_only()
     async def tally_command(self, interaction: discord.Interaction) -> None:
         if await reject_if_not_allowed(interaction):
             return
-        poll = self._latest(interaction)
+        poll = await self._latest(interaction)
         if poll is None:
             await interaction.response.send_message("このチャンネルに進行中の日程調整がありません。", ephemeral=True)
             return
@@ -323,39 +327,39 @@ class ScheduleCog(commands.Cog):
     ) -> None:
         if await reject_if_not_allowed(interaction):
             return
-        poll = self._latest(interaction)
+        poll = await self._latest(interaction)
         if poll is None or poll.id is None:
             await interaction.response.send_message("このチャンネルに進行中の日程調整がありません。", ephemeral=True)
             return
         await finalize_poll(interaction, poll.id, 番号 - 1, from_select=False)
 
-    def _latest(self, interaction: discord.Interaction):
+    async def _latest(self, interaction: discord.Interaction):
         if interaction.guild_id is None or interaction.channel_id is None:
             return None
-        return self.bot.db.latest_open_poll(interaction.guild_id, interaction.channel_id)
+        return await self.bot.db.latest_open_poll(interaction.guild_id, interaction.channel_id)
 
     async def dispatch_reminders(self) -> int:
         now = datetime.now(timezone.utc)
         settings = self.bot.settings
-        due = self.bot.db.list_due_polls(now, settings.reminder_lead, settings.reminder_grace)
+        due = await self.bot.db.list_due_polls(now, settings.reminder_lead, settings.reminder_grace)
         sent = 0
         for poll in due:
             if poll.id is None or poll.confirmed() is None:
                 continue
             channel = await resolve_channel(self.bot, poll.channel_id)
             if channel is None:
-                self.bot.db.mark_poll_reminded(poll.id)
+                await self.bot.db.mark_poll_reminded(poll.id)
                 log.warning("日程 %s のチャンネルが見つからないので通知をやめます", poll.id)
                 continue
             try:
                 await channel.send(poll_reminder_text(poll, self.bot.tz))
             except discord.Forbidden:
-                self.bot.db.mark_poll_reminded(poll.id)
+                await self.bot.db.mark_poll_reminded(poll.id)
                 log.warning("日程 %s のチャンネルに書けないので通知をやめます", poll.id)
                 continue
             except discord.HTTPException:
                 log.warning("日程 %s の通知に失敗したので、次の確認でやり直します", poll.id)
                 continue
-            self.bot.db.mark_poll_reminded(poll.id)
+            await self.bot.db.mark_poll_reminded(poll.id)
             sent += 1
         return sent
