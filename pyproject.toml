@@ -1,0 +1,10 @@
+[project]
+name = "discord-assistant-bot"
+version = "1.0.0"
+description = "日本語で話す、汎用の Discord AI アシスタント"
+requires-python = ">=3.11"
+readme = "README.md"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
