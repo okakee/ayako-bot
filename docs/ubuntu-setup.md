@@ -124,6 +124,9 @@ TIMEZONE=Asia/Tokyo
 DB_PATH=data/bot.db
 GATEWAY_WATCHDOG_SECONDS=120
 LOG_LEVEL=INFO
+CONTEXT_MESSAGES=15
+CONTEXT_MINUTES=30
+CONTEXT_CHARS=4000
 ENABLE_WEB_SEARCH=true
 ENABLE_X_SEARCH=true
 XAI_MAX_TOOL_CALLS=5
@@ -145,6 +148,8 @@ sudo chown ayako:ayako /opt/ayako-bot/persona.txt
 まず設定のチェック、つぎ前面で起動するよ。`設定は問題ありません。` の次に `人格: persona.txt (文字数)` が出れば、ファイルを読んでいる。`人格: 内蔵デフォルト` のときは `SYSTEM_PROMPT_FILE` が空だよ。`ログインしました` が出たら成功。止めるときは Ctrl+C。
 
 描いた絵を投稿するには、ボットのロールに **Attach Files**（ファイルを添付）が要る。招待時に付けていなければ、サーバー設定のロールでオンにする。
+
+「さっきの話」や、メンションしていない直前の写真を読むには **Read Message History**（メッセージ履歴を読む）が要る。権限が無いときは、その分は見ずに返事する。
 
 ```bash
 cd /opt/ayako-bot

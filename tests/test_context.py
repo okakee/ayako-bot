@@ -2,13 +2,16 @@ from types import SimpleNamespace
 
 from bot.context import (
     HistoryTurn,
+    background_lines,
     build_api_messages,
     format_channel_context,
     managed_role_ids_from_message,
+    refers_to_picture,
     role_ids_addressing_bot,
     strip_bot_mention,
     trim_history,
 )
+from bot.ai import explicit_draw_request
 
 
 def test_strip_bot_mention():
@@ -79,6 +82,29 @@ def test_build_api_messages_includes_context_and_names():
     assert "あとで" in messages[0]["content"]
     assert messages[1]["content"] == "花: 前の質問"
     assert messages[2] == {"role": "assistant", "content": "前の答え"}
-    assert "直近のチャンネルの会話:" in messages[3]["content"]
+    assert "直近のチャンネルの会話" in messages[3]["content"]
     assert "太郎: 今夜ひま？" in messages[3]["content"]
     assert messages[3]["content"].endswith("花 子: 今の質問")
+    assert "関係なければ無視" in messages[3]["content"]
+
+
+def test_background_includes_the_reply_and_skips_saved_history():
+    lines = [
+        (5, "花", "上のやつ何の写真かわかる？"),
+        (4, "あやこ", "前の答え"),
+        (3, "花", "前の質問"),
+        (2, "太郎", "これ何の写真かわかる？"),
+        (1, "花", "とても長い" * 80),
+    ]
+    history = [HistoryTurn("assistant", "前の答え", None), HistoryTurn("user", "前の質問", "花")]
+    kept = background_lines(lines, history=history, reply_id=2, limit=4, max_chars=80, per_line=20)
+    texts = [text for _name, text in kept]
+    assert "前の答え" not in texts
+    assert "前の質問" not in texts
+    assert any("これ何の写真" in text for text in texts)
+    assert kept[-1][1].startswith("上のやつ") or any("上の" in text for text in texts)
+    assert sum(len(text) for _name, text in kept) <= 80
+    assert refers_to_picture("上のやつ何の写真かわかる？")
+    assert refers_to_picture("さっきの話")
+    assert not explicit_draw_request("上のやつ何の写真かわかる？")
+    assert not explicit_draw_request("すごいね")

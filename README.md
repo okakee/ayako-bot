@@ -40,7 +40,7 @@
 | Send Messages（メッセージを送信） | 返事を書く |
 | Embed Links（埋め込みリンク） | 募集や日程のカード |
 | Attach Files（ファイルを添付） | 描いた絵を投稿する |
-| Read Message History（メッセージ履歴を読む） | 直前の会話を文脈にする |
+| Read Message History（メッセージ履歴を読む） | 「さっきの話」や、メンションしていない直前の写真を読む。無いと、その分は見ずに返事する |
 | Send Messages in Threads（スレッドでメッセージを送信） | スレッドの中でも返事する |
 | Use Slash Commands（スラッシュコマンドを使う） | `/ask` などを出す |
 

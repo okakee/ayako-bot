@@ -52,6 +52,7 @@ class ImageBatch:
     unreadable: int
     skipped_non_image: int
     truncated: bool
+    source: str = ""
 
     @property
     def placeholder(self) -> str:

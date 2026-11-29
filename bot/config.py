@@ -65,6 +65,8 @@ class Settings:
     max_context_messages: int
     max_context_chars: int
     recent_channel_messages: int
+    context_minutes: int
+    context_chars: int
     rate_limit_user_count: int
     rate_limit_user_window_seconds: float
     rate_limit_channel_count: int
@@ -121,7 +123,9 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         image_acks=_phrases(env, "ACK_IMAGE", DEFAULT_IMAGE_ACKS),
         max_context_messages=_int(env, "MAX_CONTEXT_MESSAGES", 12, minimum=1, maximum=40),
         max_context_chars=_int(env, "MAX_CONTEXT_CHARS", 12000, minimum=500, maximum=100000),
-        recent_channel_messages=_int(env, "RECENT_CHANNEL_MESSAGES", 8, minimum=0, maximum=30),
+        recent_channel_messages=_context_messages(env),
+        context_minutes=_int(env, "CONTEXT_MINUTES", 30, minimum=0, maximum=240),
+        context_chars=_int(env, "CONTEXT_CHARS", 4000, minimum=200, maximum=20000),
         rate_limit_user_count=_int(env, "RATE_LIMIT_USER_COUNT", 6, minimum=1, maximum=100),
         rate_limit_user_window_seconds=_float(
             env, "RATE_LIMIT_USER_WINDOW_SECONDS", 60.0, minimum=1.0, maximum=3600.0
@@ -155,6 +159,12 @@ def _required(env: dict[str, str], key: str, hint: str) -> str:
 def _text(env: dict[str, str], key: str, default: str) -> str:
     value = env.get(key, "").strip()
     return value or default
+
+
+def _context_messages(env: dict[str, str]) -> int:
+    if env.get("CONTEXT_MESSAGES", "").strip():
+        return _int(env, "CONTEXT_MESSAGES", 15, minimum=0, maximum=50)
+    return _int(env, "RECENT_CHANNEL_MESSAGES", 15, minimum=0, maximum=50)
 
 
 def _phrases(env: dict[str, str], key: str, default: tuple[str, ...]) -> tuple[str, ...]:

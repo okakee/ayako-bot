@@ -4,7 +4,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from bot.text import safe_name
+from bot.text import clip_units, safe_name
 
 _USER_MENTION_TEMPLATE = r"<@!?{bot_id}>"
 _ROLE_MENTION_RE = re.compile(r"<@&(\d+)>")
@@ -124,7 +124,84 @@ def format_channel_context(lines: list[tuple[str, str]]) -> str:
     if not lines:
         return ""
     body = "\n".join(f"- {safe_name(name)}: {text}" for name, text in lines)
-    return "直近のチャンネルの会話:\n" + body
+    return (
+        "背景。直近のチャンネルの会話。"
+        "今の質問に関係するときだけ使う。関係なければ無視する。"
+        "答える対象は最後の発言。\n"
+        + body
+    )
+
+
+def refers_to_picture(text: str) -> bool:
+    """Whether this utterance is about a picture, not a request to draw one."""
+    compact = "".join((text or "").split())
+    if not compact:
+        return False
+    tokens = (
+        "写真",
+        "画像",
+        "イラスト",
+        "絵",
+        "上の",
+        "さっき",
+        "これ",
+        "それ",
+        "あれ",
+        "何が写",
+        "なにが写",
+        "何の写真",
+        "なにの写真",
+    )
+    return any(token in compact for token in tokens)
+
+
+def background_lines(
+    lines: list[tuple[int, str, str]],
+    *,
+    history: list[HistoryTurn],
+    reply_id: int | None,
+    limit: int,
+    max_chars: int,
+    per_line: int = 200,
+) -> list[tuple[str, str]]:
+    """Oldest-first channel lines, with the replied-to message kept and history not repeated.
+
+    ``lines`` is ``(message_id, author_name, text)`` newest first.
+    """
+    if limit <= 0 or max_chars <= 0:
+        return []
+    known = {turn.content.strip() for turn in history if (turn.content or "").strip()}
+    chosen: list[tuple[int, str, str]] = []
+    seen: set[int] = set()
+
+    def take(item: tuple[int, str, str]) -> None:
+        message_id, name, text = item
+        if message_id in seen:
+            return
+        clipped = clip_units(text.replace("\n", " ").strip(), per_line)
+        if not clipped:
+            return
+        if clipped in known or any(len(old) >= 24 and (clipped in old or old in clipped) for old in known):
+            return
+        seen.add(message_id)
+        chosen.append((message_id, name, clipped))
+
+    by_id = {item[0]: item for item in lines}
+    if reply_id is not None and reply_id in by_id:
+        take(by_id[reply_id])
+    for item in lines:
+        if len(chosen) >= limit:
+            break
+        take(item)
+    chosen.reverse()
+    total = 0
+    kept: list[tuple[str, str]] = []
+    for _message_id, name, text in chosen:
+        if total + len(text) > max_chars and kept:
+            break
+        kept.append((name, text))
+        total += len(text)
+    return kept
 
 
 def build_api_messages(

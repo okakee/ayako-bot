@@ -4,6 +4,7 @@ import asyncio
 import io
 import logging
 import time
+from datetime import datetime, timedelta, timezone
 
 import discord
 from discord import app_commands
@@ -12,9 +13,11 @@ from discord.ext import commands
 from bot.ai import AIError, ChatReply, explicit_draw_request, image_ack, search_ack
 from bot.config import guild_allowed
 from bot.context import (
+    background_lines,
     build_api_messages,
     format_channel_context,
     managed_role_ids_from_message,
+    refers_to_picture,
     strip_bot_mention,
     trim_history,
 )
@@ -115,7 +118,8 @@ class ChatCog(commands.Cog):
             bot_id,
             managed_role_ids_from_message(message, bot_id),
         )
-        images = await self._images_from_message(message)
+        replied = await self._resolve_reference(message)
+        images = await self._images_from_message(message, text, replied)
         if not text and images.accepted == 0:
             notice = _IMAGE_UNREADABLE if images.unreadable else _EMPTY_MENTION
             await deliver_channel(message.channel, notice, reply_to=message, allowed_mentions=SILENT_MENTIONS)
@@ -134,6 +138,7 @@ class ChatCog(commands.Cog):
                     text=text,
                     skip_message_id=message.id,
                     images=images,
+                    reply_message=replied,
                     on_search=self._search_hook(send_ack, text or str(message.id)),
                     on_image=self._image_hook(send_ack, text or str(message.id)),
                 )
@@ -326,6 +331,7 @@ class ChatCog(commands.Cog):
         text: str,
         skip_message_id: int | None,
         images: ImageBatch | None = None,
+        reply_message=None,
         on_search=None,
         on_image=None,
     ) -> ChatReply:
@@ -336,13 +342,12 @@ class ChatCog(commands.Cog):
             max_messages=settings.max_context_messages,
             max_chars=settings.max_context_chars,
         )
-        recent = await self._recent(channel, skip_message_id)
+        recent = await self._recent(channel, skip_message_id, history, reply_message)
         batch = images or ImageBatch([], 0, 0, 0, False)
         log.info(
-            "vision: %s images (unreadable=%s skipped=%s)",
+            "vision: %s images (source=%s)",
             batch.accepted,
-            batch.unreadable,
-            batch.skipped_non_image,
+            batch.source or "none",
         )
         model_text = text.strip() or ("この画像について教えて。" if batch.accepted else "")
         if batch.truncated:
@@ -402,20 +407,48 @@ class ChatCog(commands.Cog):
 
         return on_image
 
-    async def _images_from_message(self, message: discord.Message) -> ImageBatch:
-        attachments = list(message.attachments)
-        resolved = message.reference.resolved if message.reference is not None else None
+    async def _images_from_message(self, message: discord.Message, text: str, replied=None) -> ImageBatch:
+        own = await self._images_from_parts(list(message.attachments), list(message.embeds), "attachment")
+        if own.accepted:
+            return own
+        if replied is not None:
+            reply_batch = await self._images_from_parts(
+                list(replied.attachments), list(replied.embeds), "reply"
+            )
+            if reply_batch.accepted:
+                return reply_batch
+        if not refers_to_picture(text):
+            return ImageBatch([], 0, 0, 0, False, "")
+        recent = await self._iter_channel(message.channel, message.id)
+        author_id = getattr(message.author, "id", None)
+        ordered = sorted(recent, key=lambda item: 0 if getattr(item.author, "id", None) == author_id else 1)
+        attachments = []
+        embeds = []
+        for item in ordered:
+            attachments.extend(list(item.attachments))
+            embeds.extend(list(item.embeds))
+        return await self._images_from_parts(attachments, embeds, "recent")
+
+    async def _resolve_reference(self, message: discord.Message):
+        reference = message.reference
+        if reference is None or reference.message_id is None:
+            return None
+        resolved = reference.resolved
         if isinstance(resolved, discord.Message):
-            attachments.extend(resolved.attachments)
-        embeds = list(message.embeds)
-        if isinstance(resolved, discord.Message):
-            embeds.extend(resolved.embeds)
-        return await self._images_from_parts(attachments, embeds)
+            return resolved
+        try:
+            return await message.channel.fetch_message(reference.message_id)
+        except discord.Forbidden:
+            log.warning("返信先を読めません。Read Message History が必要です")
+            return None
+        except discord.HTTPException:
+            log.warning("返信先を取得できませんでした")
+            return None
 
     async def _images_from_attachments(self, attachments: list[discord.Attachment]) -> ImageBatch:
-        return await self._images_from_parts(attachments, [])
+        return await self._images_from_parts(attachments, [], "attachment")
 
-    async def _images_from_parts(self, attachments, embeds) -> ImageBatch:
+    async def _images_from_parts(self, attachments, embeds, source: str) -> ImageBatch:
         candidates: list[ImageCandidate] = []
         unreadable = 0
         skipped = 0
@@ -456,6 +489,7 @@ class ChatCog(commands.Cog):
             unreadable=batch.unreadable + unreadable,
             skipped_non_image=batch.skipped_non_image + skipped,
             truncated=batch.truncated,
+            source=source if batch.accepted else "",
         )
 
     async def _send_reply(self, channel, reply: ChatReply, *, reply_to: discord.Message | None) -> None:
@@ -477,23 +511,58 @@ class ChatCog(commands.Cog):
         await deliver_interaction(interaction, reply.text, allowed_mentions=SILENT_MENTIONS, file=file)
         log.info("Discordへ投稿 text_len=%s image=%s", len(reply.text or ""), bool(reply.image))
 
-    async def _recent(self, channel, skip_message_id: int | None) -> list[tuple[str, str]]:
-        limit = self.bot.settings.recent_channel_messages
-        if limit <= 0:
+    async def _recent(self, channel, skip_message_id: int | None, history, reply_message=None) -> list[tuple[str, str]]:
+        settings = self.bot.settings
+        messages = await self._iter_channel(channel, skip_message_id)
+        lines = []
+        for message in messages:
+            lines.append(self._line_from(message))
+        reply_id = getattr(reply_message, "id", None)
+        if reply_message is not None:
+            lines.append(self._line_from(reply_message))
+        return background_lines(
+            [item for item in lines if item is not None],
+            history=history,
+            reply_id=reply_id,
+            limit=settings.recent_channel_messages,
+            max_chars=settings.context_chars,
+        )
+
+    def _line_from(self, message):
+        content = (getattr(message, "clean_content", None) or "").strip()
+        if not content:
+            if list(getattr(message, "attachments", []) or []) or list(getattr(message, "embeds", []) or []):
+                content = "[画像]"
+            else:
+                return None
+        return (message.id, getattr(message.author, "display_name", "") or "ユーザー", content)
+
+    async def _iter_channel(self, channel, skip_message_id: int | None):
+        settings = self.bot.settings
+        limit = settings.recent_channel_messages
+        if limit <= 0 or channel is None or not hasattr(channel, "history"):
             return []
-        collected: list[tuple[str, str]] = []
+        cutoff = None
+        if settings.context_minutes > 0:
+            cutoff = datetime.now(timezone.utc) - timedelta(minutes=settings.context_minutes)
+        found = []
         try:
             async for message in channel.history(limit=limit + 5):
                 if skip_message_id is not None and message.id == skip_message_id:
                     continue
-                content = message.clean_content.strip().replace("\n", " ")
-                if not content:
-                    continue
-                collected.append((message.author.display_name, clip_units(content, 180)))
-                if len(collected) >= limit:
+                created = getattr(message, "created_at", None)
+                if created is not None and cutoff is not None and created < cutoff:
                     break
-        except discord.HTTPException:
-            log.warning("履歴を取得できませんでした channel=%s", getattr(channel, "id", "?"))
+                found.append(message)
+                if len(found) >= limit:
+                    break
+        except discord.Forbidden:
+            log.warning(
+                "チャンネル履歴を読めません。Read Message History が必要です channel=%s",
+                getattr(channel, "id", "?"),
+            )
             return []
-        collected.reverse()
-        return collected
+        except discord.HTTPException:
+            log.warning("チャンネル履歴を取得できませんでした channel=%s", getattr(channel, "id", "?"))
+            return []
+        return found
