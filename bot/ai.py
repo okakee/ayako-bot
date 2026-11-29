@@ -42,12 +42,29 @@ IMAGE_ACKS = (
     "今描くね。",
 )
 _DRAW_PROMISES = (
+    "描きます",
     "描くね",
-    "描いてみるね",
-    "今描くね",
-    "描いておくね",
-    "描いとくね",
+    "描くわ",
     "描いてみる",
+    "描いておく",
+    "描いとく",
+    "今描",
+    "ちょっと描",
+    "描いてあげる",
+)
+_DRAW_REQUESTS = (
+    "描いて",
+    "描いてほしい",
+    "描いて欲しい",
+    "描いてください",
+    "画像を作",
+    "画像作って",
+    "イラストを描",
+    "イラスト作",
+    "絵を描",
+    "絵描",
+    "イメージを描",
+    "イメージ描",
 )
 _PREAMBLE_PREFIXES = SEARCH_ACKS + (
     "今まとめて見るね",
@@ -103,6 +120,76 @@ def is_draw_promise(text: str) -> bool:
     if not body or "\n" in body or len(body) > 40:
         return False
     return any(body == phrase or body.startswith(phrase) for phrase in _DRAW_PROMISES)
+
+
+def wants_drawn_image(text: str) -> bool:
+    compact = "".join(text.split())
+    return any(token in compact for token in _DRAW_REQUESTS)
+
+
+def last_user_text(messages: list[dict]) -> str:
+    for message in reversed(messages):
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts = [
+                str(block.get("text") or "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "input_text"
+            ]
+            return "\n".join(part for part in parts if part)
+    return ""
+
+
+def draw_prompt_from_user(text: str) -> str:
+    cleaned = text.strip()
+    if "\n\n" in cleaned:
+        cleaned = cleaned.split("\n\n")[-1].strip()
+    if ": " in cleaned:
+        tail = cleaned.split(": ", 1)[1].strip()
+        if tail:
+            cleaned = tail
+    return cleaned[:MAX_IMAGE_PROMPT_CHARS]
+
+
+def tool_log_names(tools: list[dict]) -> str:
+    names: list[str] = []
+    for tool in tools:
+        if tool.get("type") == "function":
+            names.append(str(tool.get("name") or "function"))
+        else:
+            names.append(str(tool.get("type") or "?"))
+    return ",".join(names) or "none"
+
+
+def summarize_labels(labels: list[str]) -> str:
+    if not labels:
+        return "(none)"
+    parts: list[str] = []
+    previous = ""
+    count = 0
+    for label in labels:
+        if label == previous:
+            count += 1
+            continue
+        if previous:
+            parts.append(f"{previous}x{count}" if count > 1 else previous)
+        previous = label
+        count = 1
+    if previous:
+        parts.append(f"{previous}x{count}" if count > 1 else previous)
+    text = ",".join(parts)
+    if len(text) > 500:
+        return text[:500] + "…"
+    return text
+
+
+def output_item_types(response) -> str:
+    types = [str(_get(item, "type") or "?") for item in (_get(response, "output") or [])]
+    return summarize_labels(types)
 
 
 def strip_search_preamble(text: str) -> str:
@@ -323,14 +410,18 @@ def consume_response(created, on_search, on_image=None) -> tuple[object, bool]:
     in response.completed is not a substitute for those events.
     """
     if not _is_event_stream(created):
+        log.info("Responses events: (not streamed)")
+        log.info("Responses output: %s", output_item_types(created))
         return created, False
     searched = False
     image_noted = False
     deltas: list[str] = []
+    event_types: list[str] = []
     final = None
     calls: dict[str, _FunctionCall] = {}
     for event in created:
         etype = str(_get(event, "type") or "")
+        event_types.append(etype or "?")
         if etype in {"response.failed", "error"}:
             raise AIError(_ERROR_MESSAGE)
         if not searched and is_search_event(event):
@@ -378,6 +469,8 @@ def consume_response(created, on_search, on_image=None) -> tuple[object, bool]:
     merged = _merge_output(final, _assembled_calls(calls))
     if deltas and not str(merged.get("output_text") or "").strip():
         merged["output_text"] = "".join(deltas)
+    log.info("Responses events: %s", summarize_labels(event_types))
+    log.info("Responses output: %s", output_item_types(merged))
     return merged, searched
 
 
@@ -392,13 +485,30 @@ def message_has_images(messages: list[dict]) -> bool:
     return False
 
 
+def _function_name(item) -> str:
+    name = _get(item, "name")
+    if isinstance(name, str) and name:
+        return name
+    nested = _get(item, "function")
+    nested_name = _get(nested, "name")
+    return nested_name if isinstance(nested_name, str) else ""
+
+
+def _function_arguments(item):
+    arguments = _get(item, "arguments")
+    if arguments:
+        return arguments
+    nested = _get(item, "function")
+    return _get(nested, "arguments")
+
+
 def image_prompt_from_response(response) -> str | None:
     for item in _get(response, "output") or []:
         if _get(item, "type") != "function_call":
             continue
-        if _get(item, "name") != "generate_image":
+        if _function_name(item) != "generate_image":
             continue
-        raw = _get(item, "arguments")
+        raw = _function_arguments(item)
         try:
             if isinstance(raw, str):
                 payload = json.loads(raw) if raw.strip() else {}
@@ -407,6 +517,7 @@ def image_prompt_from_response(response) -> str | None:
             else:
                 payload = {}
         except json.JSONDecodeError:
+            log.exception("generate_image の引数を読めませんでした")
             continue
         prompt = str(payload.get("prompt") or "").strip()
         if prompt:
@@ -656,6 +767,11 @@ class GrokClient:
 
         kwargs = self._request_kwargs(messages)
         kwargs["stream"] = True
+        user_text = last_user_text(messages)
+        draw_request = self._settings.enable_image_gen and wants_drawn_image(user_text)
+        log.info("Responses tools: %s", tool_log_names(kwargs.get("tools") or []))
+        if draw_request:
+            notify_image()
         try:
             created = self._client.responses.create(**kwargs)
         except Exception as exc:
@@ -675,6 +791,11 @@ class GrokClient:
         prompt = image_prompt_from_response(response) if self._settings.enable_image_gen else None
         if prompt:
             log.info("generate_image ツールを受け取りました prompt_len=%s", len(prompt))
+        elif draw_request:
+            prompt = draw_prompt_from_user(user_text)
+            if prompt:
+                log.info("generate_image を依頼文から直接呼びます prompt_len=%s", len(prompt))
+        if prompt:
             notify_image()
             caption = _DRAW_LINE if not raw or is_draw_promise(raw) else raw
             if finish == "length":

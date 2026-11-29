@@ -197,7 +197,7 @@ def test_search_and_image_in_one_stream():
         on_search=lambda: notes.append("search"),
         on_image=lambda: notes.append("image"),
     )
-    assert notes == ["search", "image"]
+    assert notes == ["image", "search"]
     assert images.calls == 1
     assert images.kwargs["prompt"] == "tarkov scene"
     assert reply.searched is True
@@ -220,16 +220,73 @@ def test_image_tool_failure_is_logged_and_not_silent(caplog):
 
 def test_promise_without_a_function_call_is_not_the_only_reply():
     events = [
-        SimpleNamespace(type="response.output_text.delta", delta="描くね。"),
+        SimpleNamespace(type="response.output_text.delta", delta="描きますね。"),
         SimpleNamespace(
             type="response.completed",
-            response=SimpleNamespace(output_text="描くね。", output=[], citations=[], status="completed"),
+            response=SimpleNamespace(output_text="描きますね。", output=[], citations=[], status="completed"),
         ),
     ]
     client, images, _captured = _client(events, _image_result())
     with pytest.raises(AIError, match="絵にできなかった"):
-        client._complete_blocking([{"role": "user", "content": "描いて"}], 4)
+        client._complete_blocking([{"role": "user", "content": "こんにちは"}], 4)
     assert images.calls == 0
+
+
+def test_draw_request_without_a_function_call_still_generates(caplog):
+    events = [
+        SimpleNamespace(type="response.output_text.delta", delta="描きますね。"),
+        SimpleNamespace(
+            type="response.completed",
+            response=SimpleNamespace(output_text="描きますね。", output=[], citations=[], status="completed"),
+        ),
+    ]
+    client, images, captured = _client(events, _image_result())
+    with caplog.at_level(logging.INFO):
+        reply = client._complete_blocking(
+            [{"role": "user", "content": "花: Tarkovのイメージを描いて"}],
+            4,
+        )
+    assert images.calls == 1
+    assert images.kwargs["prompt"] == "Tarkovのイメージを描いて"
+    assert reply.image.startswith(b"\x89PNG")
+    assert reply.text == "描いたよ。"
+    assert "描きますね" not in reply.text
+    joined = " ".join(record.message for record in caplog.records)
+    assert "Responses tools: web_search,x_search,generate_image" in joined
+    assert "Responses events:" in joined
+    assert "Responses output:" in joined
+    assert "generate_image" in (captured.get("tools") or [{}])[-1].get("name", "")
+
+
+def test_function_call_only_on_response_completed_is_drawn():
+    events = [
+        SimpleNamespace(type="response.output_text.delta", delta="描きますね。"),
+        SimpleNamespace(
+            type="response.completed",
+            response=SimpleNamespace(
+                output_text="描きますね。",
+                output=[
+                    SimpleNamespace(
+                        type="message",
+                        content=[SimpleNamespace(type="output_text", text="描きますね。")],
+                    ),
+                    SimpleNamespace(
+                        type="function_call",
+                        name="generate_image",
+                        call_id="call_done",
+                        id="fc_done",
+                        arguments='{"prompt": "completed only"}',
+                    ),
+                ],
+                citations=[],
+                status="completed",
+            ),
+        ),
+    ]
+    client, images, _captured = _client(events, _image_result())
+    reply = client._complete_blocking([{"role": "user", "content": "描いて"}], 4)
+    assert images.kwargs["prompt"] == "completed only"
+    assert reply.image.startswith(b"\x89PNG")
 
 
 def _ordered_generate(images: _Images, order: list[str]):
