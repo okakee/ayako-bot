@@ -17,7 +17,7 @@ def _command_names(cog_cls) -> set[str]:
 
 
 def test_slash_command_names_are_japanese_where_it_matters():
-    assert _command_names(ChatCog) == {"ask", "chat", "reset", "ヘルプ"}
+    assert _command_names(ChatCog) == {"ask", "chat", "reset", "ヘルプ", "画像"}
     assert _command_names(RecruitCog) == {"募集"}
     assert _command_names(ScheduleCog) == {"日程調整", "日程集計", "日程確定"}
     ask = next(command for command in ChatCog.__cog_app_commands__ if command.name == "ask")

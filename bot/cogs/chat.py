@@ -1,5 +1,7 @@
-"""General AI chat: mentions, replies, /ask, /chat, and /reset."""
+"""General AI chat: mentions, replies, /ask, /chat, /画像, and /reset."""
 
+import asyncio
+import io
 import logging
 import time
 
@@ -7,7 +9,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.ai import AIError
+from bot.ai import AIError, ChatReply
 from bot.config import guild_allowed
 from bot.context import (
     build_api_messages,
@@ -21,12 +23,26 @@ from bot.helptext import help_text
 from bot.messaging import SILENT_MENTIONS, deliver_channel, deliver_interaction
 from bot.ratelimit import rate_limit_message
 from bot.text import clip_units
+from bot.vision import (
+    MAX_IMAGE_BYTES,
+    MAX_IMAGES,
+    ImageBatch,
+    ImageCandidate,
+    ImageSkip,
+    fetch_https_image,
+    image_kind,
+    memory_user_text,
+    prepare_batch,
+)
 
 log = logging.getLogger(__name__)
 
 _EMPTY_MENTION = "はい、どうしたの？聞きたいことを書いてね。"
 _GENERIC_ERROR = "応答中にエラーが起きました。しばらくしてからもう一度試してください。"
 _DM_ONLY = "このボットはサーバーの中だけで使えます。"
+_IMAGE_UNREADABLE = "この画像は読めなかったよ。png、jpg、webp、gif で、8MB までのものを送ってね。"
+_IMAGE_OFF = "絵を描く機能は今オフだよ。"
+_DRAW_LINE = "描いたよ。"
 
 
 class ChatCog(commands.Cog):
@@ -99,17 +115,20 @@ class ChatCog(commands.Cog):
             bot_id,
             managed_role_ids_from_message(message, bot_id),
         )
-        if not text:
-            await deliver_channel(message.channel, _EMPTY_MENTION, reply_to=message, allowed_mentions=SILENT_MENTIONS)
+        images = await self._images_from_message(message)
+        if not text and images.accepted == 0:
+            notice = _IMAGE_UNREADABLE if images.unreadable else _EMPTY_MENTION
+            await deliver_channel(message.channel, notice, reply_to=message, allowed_mentions=SILENT_MENTIONS)
             return
         async with message.channel.typing():
             try:
-                answer = await self._compose(
+                reply = await self._compose(
                     channel=message.channel,
                     user_id=message.author.id,
                     author_name=message.author.display_name,
                     text=text,
                     skip_message_id=message.id,
+                    images=images,
                 )
             except AIError as exc:
                 await deliver_channel(
@@ -120,19 +139,35 @@ class ChatCog(commands.Cog):
                 log.exception("会話の応答に失敗しました")
                 await deliver_channel(message.channel, _GENERIC_ERROR, reply_to=message, allowed_mentions=SILENT_MENTIONS)
                 return
-            await deliver_channel(message.channel, answer, reply_to=message, allowed_mentions=SILENT_MENTIONS)
+            await self._send_reply(message.channel, reply, reply_to=message)
 
     @app_commands.command(name="ask", description="AIに質問します")
     @app_commands.guild_only()
-    @app_commands.describe(質問="聞きたいこと")
-    async def ask(self, interaction: discord.Interaction, 質問: str) -> None:
-        await self._handle_ask(interaction, 質問)
+    @app_commands.describe(質問="聞きたいこと", 画像="見てほしい画像")
+    async def ask(
+        self,
+        interaction: discord.Interaction,
+        質問: str,
+        画像: discord.Attachment | None = None,
+    ) -> None:
+        await self._handle_ask(interaction, 質問, attachment=画像)
 
     @app_commands.command(name="chat", description="AIと会話します（/ask と同じ）")
     @app_commands.guild_only()
-    @app_commands.describe(質問="聞きたいこと")
-    async def chat(self, interaction: discord.Interaction, 質問: str) -> None:
-        await self._handle_ask(interaction, 質問)
+    @app_commands.describe(質問="聞きたいこと", 画像="見てほしい画像")
+    async def chat(
+        self,
+        interaction: discord.Interaction,
+        質問: str,
+        画像: discord.Attachment | None = None,
+    ) -> None:
+        await self._handle_ask(interaction, 質問, attachment=画像)
+
+    @app_commands.command(name="画像", description="絵を1枚描きます")
+    @app_commands.guild_only()
+    @app_commands.describe(プロンプト="描いてほしい絵")
+    async def draw(self, interaction: discord.Interaction, プロンプト: str) -> None:
+        await self._handle_draw(interaction, プロンプト)
 
     @app_commands.command(name="reset", description="このチャンネルの会話メモリを消します")
     @app_commands.guild_only()
@@ -172,14 +207,24 @@ class ChatCog(commands.Cog):
         if await reject_if_not_allowed(interaction):
             return
         settings = self.bot.settings
-        text = help_text(enable_recruit=settings.enable_recruit, enable_schedule=settings.enable_schedule)
+        text = help_text(
+            enable_recruit=settings.enable_recruit,
+            enable_schedule=settings.enable_schedule,
+            enable_image_gen=settings.enable_image_gen,
+        )
         await interaction.response.send_message(text, ephemeral=True)
 
-    async def _handle_ask(self, interaction: discord.Interaction, question: str) -> None:
+    async def _handle_ask(
+        self,
+        interaction: discord.Interaction,
+        question: str,
+        *,
+        attachment: discord.Attachment | None = None,
+    ) -> None:
         if await reject_if_not_allowed(interaction):
             return
         question = question.strip()
-        if not question:
+        if not question and attachment is None:
             await interaction.response.send_message("質問を書いてください。", ephemeral=True)
             return
         if len(question) > 4000:
@@ -196,12 +241,17 @@ class ChatCog(commands.Cog):
         await interaction.response.defer()
         try:
             async with channel.typing():
-                answer = await self._compose(
+                images = await self._images_from_attachments([attachment] if attachment is not None else [])
+                if not question and images.accepted == 0:
+                    await interaction.followup.send(_IMAGE_UNREADABLE if images.unreadable else "質問を書いてください。")
+                    return
+                reply = await self._compose(
                     channel=channel,
                     user_id=interaction.user.id,
                     author_name=interaction.user.display_name,
                     text=question,
                     skip_message_id=None,
+                    images=images,
                 )
         except AIError as exc:
             await interaction.followup.send(exc.user_message)
@@ -210,9 +260,60 @@ class ChatCog(commands.Cog):
             log.exception("会話の応答に失敗しました")
             await interaction.followup.send(_GENERIC_ERROR)
             return
-        await deliver_interaction(interaction, answer, allowed_mentions=SILENT_MENTIONS)
+        await self._send_interaction(interaction, reply)
 
-    async def _compose(self, *, channel, user_id: int, author_name: str, text: str, skip_message_id: int | None) -> str:
+    async def _handle_draw(self, interaction: discord.Interaction, prompt: str) -> None:
+        if await reject_if_not_allowed(interaction):
+            return
+        prompt = prompt.strip()
+        if not self.bot.settings.enable_image_gen:
+            await interaction.response.send_message(_IMAGE_OFF, ephemeral=True)
+            return
+        if not prompt:
+            await interaction.response.send_message("何を描くか書いてね。", ephemeral=True)
+            return
+        if len(prompt) > 1000:
+            await interaction.response.send_message("プロンプトは1000文字以内にしてね。", ephemeral=True)
+            return
+        channel = interaction.channel
+        if channel is None or interaction.channel_id is None:
+            await interaction.response.send_message("この場所では使えません。", ephemeral=True)
+            return
+        decision = self.bot.limiter.check(interaction.user.id, interaction.channel_id)
+        if not decision.allowed:
+            await interaction.response.send_message(rate_limit_message(decision), ephemeral=True)
+            return
+        await interaction.response.defer()
+        try:
+            async with channel.typing():
+                data, filename = await self.bot.ai.generate_image(prompt, user_id=interaction.user.id)
+                await self.bot.db.add_exchange(
+                    interaction.channel_id,
+                    interaction.user.id,
+                    interaction.user.display_name,
+                    prompt,
+                    _DRAW_LINE,
+                )
+        except AIError as exc:
+            await interaction.followup.send(exc.user_message)
+            return
+        except Exception:
+            log.exception("画像の生成に失敗しました")
+            await interaction.followup.send(_GENERIC_ERROR)
+            return
+        file = discord.File(io.BytesIO(data), filename=filename)
+        await deliver_interaction(interaction, _DRAW_LINE, allowed_mentions=SILENT_MENTIONS, file=file)
+
+    async def _compose(
+        self,
+        *,
+        channel,
+        user_id: int,
+        author_name: str,
+        text: str,
+        skip_message_id: int | None,
+        images: ImageBatch | None = None,
+    ) -> ChatReply:
         settings = self.bot.settings
         history = await self.bot.db.get_turns(channel.id, user_id, limit=max(settings.max_context_messages * 2, 1))
         history = trim_history(
@@ -221,16 +322,91 @@ class ChatCog(commands.Cog):
             max_chars=settings.max_context_chars,
         )
         recent = await self._recent(channel, skip_message_id)
+        batch = images or ImageBatch([], 0, 0, 0, False)
+        model_text = text.strip() or ("この画像について教えて。" if batch.accepted else "")
+        if batch.truncated:
+            model_text = f"{model_text}\n（画像は{MAX_IMAGES}枚まで見た）".strip()
         messages = build_api_messages(
             system_prompt=settings.system_prompt,
             history=history,
             channel_context=format_channel_context(recent),
             author_name=author_name,
-            user_text=text,
+            user_text=model_text,
+            images=batch.data_urls or None,
+            allow_image_tool=settings.enable_image_gen,
         )
-        answer = await self.bot.ai.complete(messages)
-        await self.bot.db.add_exchange(channel.id, user_id, author_name, text, answer)
-        return answer
+        reply = await self.bot.ai.respond(messages, user_id=user_id)
+        visible = reply.text
+        if batch.unreadable:
+            visible = f"{visible}\n一部の画像は読めなかったよ。"
+        await self.bot.db.add_exchange(
+            channel.id,
+            user_id,
+            author_name,
+            memory_user_text(text, batch.accepted),
+            visible,
+        )
+        return ChatReply(text=visible, image=reply.image, filename=reply.filename)
+
+    async def _images_from_message(self, message: discord.Message) -> ImageBatch:
+        attachments = list(message.attachments)
+        resolved = message.reference.resolved if message.reference is not None else None
+        if isinstance(resolved, discord.Message):
+            attachments.extend(resolved.attachments)
+        embeds = list(message.embeds)
+        if isinstance(resolved, discord.Message):
+            embeds.extend(resolved.embeds)
+        return await self._images_from_parts(attachments, embeds)
+
+    async def _images_from_attachments(self, attachments: list[discord.Attachment]) -> ImageBatch:
+        return await self._images_from_parts(attachments, [])
+
+    async def _images_from_parts(self, attachments, embeds) -> ImageBatch:
+        candidates: list[ImageCandidate] = []
+        unreadable = 0
+        skipped = 0
+        for attachment in attachments:
+            filename = attachment.filename or ""
+            if image_kind(filename, attachment.content_type) is None:
+                skipped += 1
+                continue
+            if attachment.size and attachment.size > MAX_IMAGE_BYTES:
+                unreadable += 1
+                continue
+            try:
+                data = await attachment.read()
+            except (discord.HTTPException, OSError):
+                unreadable += 1
+                continue
+            candidates.append(ImageCandidate(filename, attachment.content_type, data))
+        for embed in embeds:
+            for media in (embed.image, embed.thumbnail):
+                url = getattr(media, "url", None) if media is not None else None
+                if not isinstance(url, str) or not url.startswith("https://"):
+                    continue
+                try:
+                    data, content_type = await asyncio.to_thread(fetch_https_image, url)
+                except ImageSkip:
+                    unreadable += 1
+                    continue
+                name = url.rsplit("/", 1)[-1] or "embed"
+                candidates.append(ImageCandidate(name, content_type, data))
+        batch = prepare_batch(candidates)
+        return ImageBatch(
+            data_urls=batch.data_urls,
+            accepted=batch.accepted,
+            unreadable=batch.unreadable + unreadable,
+            skipped_non_image=batch.skipped_non_image + skipped,
+            truncated=batch.truncated,
+        )
+
+    async def _send_reply(self, channel, reply: ChatReply, *, reply_to: discord.Message | None) -> None:
+        file = discord.File(io.BytesIO(reply.image), filename=reply.filename) if reply.image else None
+        await deliver_channel(channel, reply.text, reply_to=reply_to, allowed_mentions=SILENT_MENTIONS, file=file)
+
+    async def _send_interaction(self, interaction: discord.Interaction, reply: ChatReply) -> None:
+        file = discord.File(io.BytesIO(reply.image), filename=reply.filename) if reply.image else None
+        await deliver_interaction(interaction, reply.text, allowed_mentions=SILENT_MENTIONS, file=file)
 
     async def _recent(self, channel, skip_message_id: int | None) -> list[tuple[str, str]]:
         limit = self.bot.settings.recent_channel_messages

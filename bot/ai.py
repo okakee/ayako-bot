@@ -1,12 +1,19 @@
 """xAI Responses API client. Server-side search runs inside one request."""
 
 import asyncio
+import base64
+import contextvars
+import json
 import logging
 from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 from bot.config import Settings
+from bot.quota import DailyCap
+from bot.vision import fetch_https_image, filename_for_bytes
 
 log = logging.getLogger(__name__)
 
@@ -15,13 +22,42 @@ _TIMEOUT_MESSAGE = "ごめん、タイムアウトしちゃった。もう一回
 _ERROR_MESSAGE = "ごめん、うまく答えられなかった。少ししてからもう一度聞いてね。"
 _CONNECTION_MESSAGE = "ごめん、AIサービスに繋がらなかった。少ししてからもう一度聞いてね。"
 _EMPTY_MESSAGE = "返信が空でした。もう一度話しかけてください。"
+_MODERATION_MESSAGE = "その内容の絵は描けないよ。別のお願いなら描けるかも。"
+_IMAGE_LIMIT_MESSAGE = "今日の絵はここまでだよ。また明日にしてくれる？"
+_DRAW_LINE = "描いたよ。"
 MAX_CITATION_LINKS = 5
+_reply_user: contextvars.ContextVar[int] = contextvars.ContextVar("ayako_reply_user", default=0)
+MAX_IMAGE_PROMPT_CHARS = 1000
+
+IMAGE_FUNCTION = {
+    "type": "function",
+    "name": "generate_image",
+    "description": "ユーザーが絵やイラストを描いてほしいと明確に頼んだときだけ呼ぶ。質問、調べもの、雑談では呼ばない。",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "prompt": {
+                "type": "string",
+                "description": "描く絵の説明。ユーザーの言葉を活かす。",
+            }
+        },
+        "required": ["prompt"],
+        "additionalProperties": False,
+    },
+}
 
 
 class AIError(Exception):
     def __init__(self, user_message: str):
         super().__init__(user_message)
         self.user_message = user_message
+
+
+@dataclass(frozen=True)
+class ChatReply:
+    text: str
+    image: bytes | None = None
+    filename: str = "ayako.png"
 
 
 def finalize_answer(content: str | None, finish_reason: str | None) -> str:
@@ -40,6 +76,54 @@ def search_tools(*, enable_web_search: bool, enable_x_search: bool) -> list[dict
     if enable_x_search:
         tools.append({"type": "x_search"})
     return tools
+
+
+def request_tools(settings: Settings) -> list[dict]:
+    tools: list[dict] = search_tools(
+        enable_web_search=settings.enable_web_search,
+        enable_x_search=settings.enable_x_search,
+    )
+    if settings.enable_image_gen:
+        tools.append(IMAGE_FUNCTION)
+    return tools
+
+
+def message_has_images(messages: list[dict]) -> bool:
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "input_image":
+                return True
+    return False
+
+
+def image_prompt_from_response(response) -> str | None:
+    for item in _get(response, "output") or []:
+        if _get(item, "type") != "function_call":
+            continue
+        if _get(item, "name") != "generate_image":
+            continue
+        raw = _get(item, "arguments")
+        try:
+            if isinstance(raw, str):
+                payload = json.loads(raw) if raw.strip() else {}
+            elif isinstance(raw, dict):
+                payload = raw
+            else:
+                payload = {}
+        except json.JSONDecodeError:
+            continue
+        prompt = str(payload.get("prompt") or "").strip()
+        if prompt:
+            return prompt[:MAX_IMAGE_PROMPT_CHARS]
+    return None
+
+
+def _is_moderation(exc: APIStatusError) -> bool:
+    body = f"{getattr(exc, 'message', '')} {getattr(exc, 'body', '')}".lower()
+    return any(word in body for word in ("moderation", "content_policy", "safety", "prohibited", "policy"))
 
 
 def _get(obj, name: str, default=None):
@@ -129,6 +213,7 @@ def append_citations(text: str, urls: Iterable[str], *, limit: int = MAX_CITATIO
 class GrokClient:
     def __init__(self, settings: Settings):
         self._settings = settings
+        self._image_budget = DailyCap(settings.image_gen_daily_limit)
         # Sync client, called via asyncio.to_thread. A stuck socket in the async
         # client blocks the loop, so discord.py cannot heartbeat or reconnect.
         self._client = OpenAI(
@@ -138,54 +223,156 @@ class GrokClient:
             max_retries=1,
         )
 
-    def _request_kwargs(self, messages: list[dict[str, str]]) -> dict:
+    def _today(self) -> str:
+        return datetime.now(self._settings.zone()).date().isoformat()
+
+    def _model_for(self, messages: list[dict]) -> str:
+        if message_has_images(messages) and self._settings.xai_vision_model:
+            return self._settings.xai_vision_model
+        return self._settings.xai_model
+
+    def _request_kwargs(self, messages: list[dict]) -> dict:
         settings = self._settings
         kwargs: dict = {
-            "model": settings.xai_model,
+            "model": self._model_for(messages),
             "input": messages,
             "max_output_tokens": settings.xai_max_tokens,
             "temperature": settings.xai_temperature,
             "reasoning": {"effort": settings.xai_reasoning_effort},
         }
-        tools = search_tools(
+        tools = request_tools(settings)
+        search = search_tools(
             enable_web_search=settings.enable_web_search,
             enable_x_search=settings.enable_x_search,
         )
         if tools:
             kwargs["tools"] = tools
+        if search:
             kwargs["max_tool_calls"] = settings.xai_max_tool_calls
             # xAI caps agent turns separately from the Responses max_tool_calls field.
             kwargs["extra_body"] = {"max_turns": settings.xai_max_tool_calls}
         return kwargs
 
-    def _complete_blocking(self, messages: list[dict[str, str]]) -> str:
+    def _map_api_error(self, exc: Exception) -> AIError:
+        if isinstance(exc, APITimeoutError):
+            log.warning("Grok API timeout")
+            return AIError(_TIMEOUT_MESSAGE)
+        if isinstance(exc, APIStatusError):
+            log.warning("Grok API status=%s", exc.status_code)
+            if _is_moderation(exc):
+                return AIError(_MODERATION_MESSAGE)
+            return AIError(_ERROR_MESSAGE)
+        if isinstance(exc, APIConnectionError):
+            log.warning("Grok API connection error")
+            return AIError(_CONNECTION_MESSAGE)
+        log.exception("Grok API failed")
+        return AIError(_ERROR_MESSAGE)
+
+    def _image_bytes(self, response) -> bytes:
+        if _get(response, "respect_moderation") is False:
+            raise AIError(_MODERATION_MESSAGE)
+        data = _get(response, "data") or []
+        if not data:
+            raise AIError(_ERROR_MESSAGE)
+        item = data[0]
+        if _get(item, "respect_moderation") is False:
+            raise AIError(_MODERATION_MESSAGE)
+        encoded = _get(item, "b64_json")
+        if isinstance(encoded, str) and encoded.strip():
+            try:
+                return base64.b64decode(encoded)
+            except Exception as exc:
+                raise AIError(_ERROR_MESSAGE) from exc
+        url = _get(item, "url")
+        if isinstance(url, str) and url.startswith("https://"):
+            try:
+                downloaded, _content_type = fetch_https_image(url)
+            except Exception as exc:
+                raise AIError(_ERROR_MESSAGE) from exc
+            return downloaded
+        raise AIError(_ERROR_MESSAGE)
+
+    def generate_image_blocking(self, prompt: str, user_id: int) -> tuple[bytes, str]:
+        cleaned = (prompt or "").strip()[:MAX_IMAGE_PROMPT_CHARS]
+        if not cleaned:
+            raise AIError("何を描くか書いてね。")
+        if not self._settings.enable_image_gen:
+            raise AIError("絵を描く機能は今オフだよ。")
+        day = self._today()
+        if not self._image_budget.reserve(user_id, day):
+            raise AIError(_IMAGE_LIMIT_MESSAGE)
+        model = self._settings.xai_image_model
+        extra: dict = {"resolution": "1k"}
+        if "imagine-image-2" in model:
+            extra["quality"] = "low"
+        try:
+            response = self._client.images.generate(
+                model=model,
+                prompt=cleaned,
+                n=1,
+                response_format="b64_json",
+                extra_body=extra,
+            )
+        except Exception as exc:
+            if not isinstance(exc, APIStatusError) or not _is_moderation(exc):
+                self._image_budget.release(user_id, day)
+            raise self._map_api_error(exc) from None
+        try:
+            data = self._image_bytes(response)
+        except AIError:
+            raise
+        except Exception:
+            self._image_budget.release(user_id, day)
+            log.exception("画像の読み取りに失敗しました")
+            raise AIError(_ERROR_MESSAGE) from None
+        return data, filename_for_bytes(data)
+
+    def _complete_blocking(self, messages: list[dict], user_id: int | None = None) -> ChatReply:
+        if user_id is None:
+            user_id = _reply_user.get()
         try:
             response = self._client.responses.create(**self._request_kwargs(messages))
-        except APITimeoutError:
-            log.warning("Grok API timeout")
-            raise AIError(_TIMEOUT_MESSAGE) from None
-        except APIStatusError as exc:
-            log.warning("Grok API status=%s", exc.status_code)
-            raise AIError(_ERROR_MESSAGE) from None
-        except APIConnectionError:
-            log.warning("Grok API connection error")
-            raise AIError(_CONNECTION_MESSAGE) from None
-        except Exception:
-            log.exception("Grok API failed")
-            raise AIError(_ERROR_MESSAGE) from None
+        except Exception as exc:
+            raise self._map_api_error(exc) from None
 
-        text = finalize_answer(
-            response_output_text(response),
-            "length" if response_was_truncated(response) else "stop",
-        )
-        return append_citations(text, citation_urls(response))
+        raw = response_output_text(response).strip()
+        finish = "length" if response_was_truncated(response) else "stop"
+        prompt = image_prompt_from_response(response) if self._settings.enable_image_gen else None
+        if prompt:
+            image, filename = self.generate_image_blocking(prompt, user_id)
+            caption = raw or _DRAW_LINE
+            if finish == "length":
+                caption = finalize_answer(caption, finish)
+            return ChatReply(text=append_citations(caption, citation_urls(response)), image=image, filename=filename)
 
-    async def complete(self, messages: list[dict[str, str]]) -> str:
+        text = finalize_answer(raw, finish)
+        return ChatReply(text=append_citations(text, citation_urls(response)))
+
+    async def respond(self, messages: list[dict], *, user_id: int) -> ChatReply:
+        token = _reply_user.set(user_id)
         try:
-            return await asyncio.wait_for(
+            result = await asyncio.wait_for(
                 asyncio.to_thread(self._complete_blocking, messages),
                 timeout=self._settings.xai_timeout_seconds,
             )
         except TimeoutError:
             log.warning("Grok API exceeded the asyncio timeout")
+            raise AIError(_TIMEOUT_MESSAGE) from None
+        finally:
+            _reply_user.reset(token)
+        if isinstance(result, ChatReply):
+            return result
+        return ChatReply(text=str(result))
+
+    async def complete(self, messages: list[dict]) -> str:
+        return (await self.respond(messages, user_id=0)).text
+
+    async def generate_image(self, prompt: str, *, user_id: int) -> tuple[bytes, str]:
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self.generate_image_blocking, prompt, user_id),
+                timeout=self._settings.xai_timeout_seconds,
+            )
+        except TimeoutError:
+            log.warning("Image API exceeded the asyncio timeout")
             raise AIError(_TIMEOUT_MESSAGE) from None

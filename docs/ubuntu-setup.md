@@ -122,6 +122,10 @@ LOG_LEVEL=INFO
 ENABLE_WEB_SEARCH=true
 ENABLE_X_SEARCH=true
 XAI_MAX_TOOL_CALLS=5
+ENABLE_IMAGE_GEN=true
+XAI_IMAGE_MODEL=grok-imagine-image-2.0
+IMAGE_GEN_DAILY_LIMIT=20
+XAI_VISION_MODEL=
 ```
 
 `persona.txt` はリポジトリに入っていない。`.env` の隣、リポジトリのルートに置く。この手順では `/opt/ayako-bot/persona.txt` で、`.env` の `SYSTEM_PROMPT_FILE=persona.txt` と組み合わせる。自分で書いていい。`SYSTEM_PROMPT` も書いてあると、こっちが優先されるよ。

@@ -39,6 +39,7 @@
 | View Channels（チャンネルを見る） | サーバーの中を見る |
 | Send Messages（メッセージを送信） | 返事を書く |
 | Embed Links（埋め込みリンク） | 募集や日程のカード |
+| Attach Files（ファイルを添付） | 描いた絵を投稿する |
 | Read Message History（メッセージ履歴を読む） | 直前の会話を文脈にする |
 | Send Messages in Threads（スレッドでメッセージを送信） | スレッドの中でも返事する |
 | Use Slash Commands（スラッシュコマンドを使う） | `/ask` などを出す |
@@ -50,13 +51,13 @@
 URL を自分で組み立てる場合は、General Information の **Application ID** を入れます。権限の数字は上の最小セットです。
 
 ```
-https://discord.com/api/oauth2/authorize?client_id=アプリケーションID&permissions=139586522112&scope=bot%20applications.commands
+https://discord.com/api/oauth2/authorize?client_id=アプリケーションID&permissions=139586554880&scope=bot%20applications.commands
 ```
 
-イベント作成も付ける場合は `permissions=148176456704` にします。
+イベント作成も付ける場合は `permissions=148176489472` にします。
 
 ```
-https://discord.com/api/oauth2/authorize?client_id=アプリケーションID&permissions=148176456704&scope=bot%20applications.commands
+https://discord.com/api/oauth2/authorize?client_id=アプリケーションID&permissions=148176489472&scope=bot%20applications.commands
 ```
 
 ### サーバー ID をコピーする
@@ -82,6 +83,17 @@ XAI_MAX_TOOL_CALLS=5
 ```
 
 `XAI_MAX_TOOL_CALLS` は 1 回の返事で使う検索の上限です。API の `max_tool_calls` と `max_turns` の両方に渡します。ウェブ検索は 1,000 回あたり $5、X 検索は取得した投稿 1,000 件あたり $5、プロフィール 1,000 件あたり $10 で、モデルのトークン代は別です。失敗した呼び出しは課金されません。検索中は入力中の表示を出し、約 90 秒（`XAI_TIMEOUT_SECONDS`）で切れたら短い謝罪を返します。出典は返事の末尾に最大 5 件付けます。
+
+画像を付けてメンションするか、`/ask` の `画像` にファイルを付けると、その画像も同じ Responses API の入力に入ります。png、jpg、webp、gif（先頭の1フレーム）で、一度に4枚、1枚8MBまでです。会話メモリには `[画像1枚]` のような文字だけを残し、画像そのものは保存しません。`grok-4.7` は画像を読めるので、通常 `XAI_VISION_MODEL` は空でよいです。画像の理解は入力トークンとして課金されます（200k トークン未満は入力 $2 / 100万トークン）。
+
+`/画像`、または「絵を描いて」というメンションで、`POST /v1/images/generations` を呼びます。初期モデルは `grok-imagine-image-2.0`、解像度 `1k`、品質 `low` です。この組み合わせは 1 枚 $0.04 です。`ENABLE_IMAGE_GEN=false` で止められます。`IMAGE_GEN_DAILY_LIMIT`（初期値 20）は、人ごとの1日の枚数です。モデレーションで止まった絵は、描かなかったと短く返します。描いた絵を投稿するには、ボットに **Attach Files** が必要です。
+
+```
+ENABLE_IMAGE_GEN=true
+XAI_IMAGE_MODEL=grok-imagine-image-2.0
+IMAGE_GEN_DAILY_LIMIT=20
+XAI_VISION_MODEL=
+```
 
 返事が途中で切れるときは `XAI_MAX_TOKENS` を 2048 などに上げます。利用状況と料金は xAI のコンソールで確認できます。
 

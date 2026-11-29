@@ -82,8 +82,8 @@ def test_request_enables_server_side_search_on_grok_4_7():
         citations=["https://example.com/tarkov-pve"],
         status="completed",
     )
-    client, responses = _client(_settings(XAI_MAX_TOOL_CALLS="4"), response)
-    answer = client._complete_blocking([{"role": "user", "content": "調べて"}])
+    client, responses = _client(_settings(XAI_MAX_TOOL_CALLS="4", ENABLE_IMAGE_GEN="false"), response)
+    answer = client._complete_blocking([{"role": "user", "content": "調べて"}]).text
 
     assert responses.kwargs["model"] == "grok-4.7"
     assert responses.kwargs["tools"] == [{"type": "web_search"}, {"type": "x_search"}]
@@ -99,10 +99,10 @@ def test_request_enables_server_side_search_on_grok_4_7():
 def test_flags_off_sends_no_tools():
     response = SimpleNamespace(output_text="知ってる範囲で答えるね", output=[], citations=[], status="completed")
     client, responses = _client(
-        _settings(ENABLE_WEB_SEARCH="false", ENABLE_X_SEARCH="false"),
+        _settings(ENABLE_WEB_SEARCH="false", ENABLE_X_SEARCH="false", ENABLE_IMAGE_GEN="false"),
         response,
     )
-    answer = client._complete_blocking([{"role": "user", "content": "こんにちは"}])
+    answer = client._complete_blocking([{"role": "user", "content": "こんにちは"}]).text
     assert "tools" not in responses.kwargs
     assert "max_tool_calls" not in responses.kwargs
     assert "extra_body" not in responses.kwargs

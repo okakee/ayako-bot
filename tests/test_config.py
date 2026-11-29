@@ -28,6 +28,10 @@ def test_defaults_are_a_general_japanese_assistant():
     assert settings.enable_web_search is True
     assert settings.enable_x_search is True
     assert settings.xai_max_tool_calls == 5
+    assert settings.xai_vision_model == ""
+    assert settings.enable_image_gen is True
+    assert settings.xai_image_model == "grok-imagine-image-2.0"
+    assert settings.image_gen_daily_limit == 20
     assert settings.allowed_guild_ids == frozenset({10, 20})
     assert settings.enable_recruit is False
     assert settings.enable_schedule is False
@@ -90,5 +94,5 @@ def test_readme_documents_the_invite_permissions():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert str(permission_bits(manage_events=False)) in readme
     assert str(permission_bits(manage_events=True)) in readme
-    assert permission_bits(manage_events=False) == 139586522112
-    assert permission_bits(manage_events=True) == 148176456704
+    assert permission_bits(manage_events=False) == 139586554880
+    assert permission_bits(manage_events=True) == 148176489472

@@ -100,6 +100,24 @@ def apply_search_conduct(system_prompt: str) -> str:
     return f"{prompt}\n\n{SEARCH_CONDUCT_RULE}"
 
 
+IMAGE_TOOL_RULE = (
+    "絵やイラストを描いてほしいと明確に頼まれたときだけ generate_image を呼ぶ。"
+    "呼ぶなら、あとで描くとは言わず、この返事で描く。"
+    "質問や調べもの、雑談では呼ばない。"
+)
+
+
+def apply_image_tool_rule(system_prompt: str, *, enabled: bool) -> str:
+    prompt = (system_prompt or "").strip()
+    if not enabled:
+        return prompt
+    if IMAGE_TOOL_RULE in prompt:
+        return prompt
+    if not prompt:
+        return IMAGE_TOOL_RULE
+    return f"{prompt}\n\n{IMAGE_TOOL_RULE}"
+
+
 def format_channel_context(lines: list[tuple[str, str]]) -> str:
     if not lines:
         return ""
@@ -114,8 +132,11 @@ def build_api_messages(
     channel_context: str,
     author_name: str,
     user_text: str,
-) -> list[dict[str, str]]:
-    messages: list[dict[str, str]] = [{"role": "system", "content": apply_search_conduct(system_prompt)}]
+    images: list[str] | None = None,
+    allow_image_tool: bool = False,
+) -> list[dict]:
+    system = apply_image_tool_rule(apply_search_conduct(system_prompt), enabled=allow_image_tool)
+    messages: list[dict] = [{"role": "system", "content": system}]
     for turn in history:
         if turn.role == "assistant":
             messages.append({"role": "assistant", "content": turn.content})
@@ -126,5 +147,11 @@ def build_api_messages(
     if channel_context.strip():
         current_parts.append(channel_context.strip())
     current_parts.append(f"{safe_name(author_name)}: {user_text}")
-    messages.append({"role": "user", "content": "\n\n".join(current_parts)})
+    body = "\n\n".join(current_parts)
+    if images:
+        content: list[dict] = [{"type": "input_image", "image_url": url} for url in images]
+        content.append({"type": "input_text", "text": body})
+        messages.append({"role": "user", "content": content})
+    else:
+        messages.append({"role": "user", "content": body})
     return messages

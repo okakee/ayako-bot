@@ -220,12 +220,13 @@ def run_bot(settings: Settings) -> int:
         modules += ", schedule"
     log.info("モジュール: %s", modules)
     log.info(
-        "モデル: %s（reasoning=%s web_search=%s x_search=%s max_tool_calls=%s）",
+        "モデル: %s（reasoning=%s web_search=%s x_search=%s max_tool_calls=%s image=%s）",
         settings.xai_model,
         settings.xai_reasoning_effort,
         settings.enable_web_search,
         settings.enable_x_search,
         settings.xai_max_tool_calls,
+        settings.xai_image_model if settings.enable_image_gen else "off",
     )
     bot.start_watchdog()
     try:
