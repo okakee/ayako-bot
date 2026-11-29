@@ -29,6 +29,7 @@ MAX_CITATION_LINKS = 5
 _reply_user: contextvars.ContextVar[int] = contextvars.ContextVar("ayako_reply_user", default=0)
 _on_search: contextvars.ContextVar = contextvars.ContextVar("ayako_on_search", default=None)
 _on_image: contextvars.ContextVar = contextvars.ContextVar("ayako_on_image", default=None)
+_user_text: contextvars.ContextVar[str | None] = contextvars.ContextVar("ayako_user_text", default=None)
 SEARCH_ACKS = (
     "ちょっと調べてみるね",
     "今調べてみるね",
@@ -57,8 +58,12 @@ _DRAW_REQUESTS = (
     "描いてほしい",
     "描いて欲しい",
     "描いてください",
+    "描いてくれ",
     "画像を作",
     "画像作って",
+    "画像を生成",
+    "画像生成",
+    "イラストにして",
     "イラストを描",
     "イラスト作",
     "絵を描",
@@ -122,9 +127,32 @@ def is_draw_promise(text: str) -> bool:
     return any(body == phrase or body.startswith(phrase) for phrase in _DRAW_PROMISES)
 
 
-def wants_drawn_image(text: str) -> bool:
-    compact = "".join(text.split())
-    return any(token in compact for token in _DRAW_REQUESTS)
+def current_utterance(text: str) -> str:
+    """The latest thing the user said, without channel context or a speaker prefix."""
+    cleaned = (text or "").strip()
+    if "\n\n" in cleaned:
+        cleaned = cleaned.split("\n\n")[-1].strip()
+    if ": " in cleaned:
+        head, tail = cleaned.split(": ", 1)
+        if tail.strip() and "\n" not in head and len(head) <= 64:
+            cleaned = tail.strip()
+    return cleaned
+
+
+def explicit_draw_request(text: str) -> bool:
+    """True only when this utterance asks for a new or edited picture.
+
+    Channel history and a bare '絵' or 'すごい' do not count. An attached
+    photo for vision does not count unless the words ask to draw or edit it.
+    """
+    compact = "".join(current_utterance(text).split())
+    if not compact:
+        return False
+    if any(token in compact for token in _DRAW_REQUESTS):
+        return True
+    mentions_picture = any(word in compact for word in ("絵", "画像", "イラスト", "写真", "イメージ"))
+    edit = any(verb in compact for verb in ("編集", "加工", "書き換", "描き直", "描き換"))
+    return mentions_picture and edit
 
 
 def last_user_text(messages: list[dict]) -> str:
@@ -242,12 +270,12 @@ def search_tools(*, enable_web_search: bool, enable_x_search: bool) -> list[dict
     return tools
 
 
-def request_tools(settings: Settings) -> list[dict]:
+def request_tools(settings: Settings, *, include_image: bool = False) -> list[dict]:
     tools: list[dict] = search_tools(
         enable_web_search=settings.enable_web_search,
         enable_x_search=settings.enable_x_search,
     )
-    if settings.enable_image_gen:
+    if settings.enable_image_gen and include_image:
         tools.append(IMAGE_FUNCTION)
     return tools
 
@@ -635,7 +663,7 @@ class GrokClient:
             return self._settings.xai_vision_model
         return self._settings.xai_model
 
-    def _request_kwargs(self, messages: list[dict]) -> dict:
+    def _request_kwargs(self, messages: list[dict], *, include_image: bool = False) -> dict:
         settings = self._settings
         kwargs: dict = {
             "model": self._model_for(messages),
@@ -644,7 +672,7 @@ class GrokClient:
             "temperature": settings.xai_temperature,
             "reasoning": {"effort": settings.xai_reasoning_effort},
         }
-        tools = request_tools(settings)
+        tools = request_tools(settings, include_image=include_image)
         search = search_tools(
             enable_web_search=settings.enable_web_search,
             enable_x_search=settings.enable_x_search,
@@ -744,6 +772,7 @@ class GrokClient:
         user_id: int | None = None,
         on_search=None,
         on_image=None,
+        user_text: str | None = None,
     ) -> ChatReply:
         if user_id is None:
             user_id = _reply_user.get()
@@ -751,6 +780,10 @@ class GrokClient:
             on_search = _on_search.get()
         if on_image is None:
             on_image = _on_image.get()
+        if user_text is None:
+            user_text = _user_text.get()
+        if user_text is None:
+            user_text = last_user_text(messages)
         image_sent = False
 
         def notify_image() -> None:
@@ -765,10 +798,10 @@ class GrokClient:
             except Exception:
                 log.exception("絵のあいづちに失敗しました")
 
-        kwargs = self._request_kwargs(messages)
+        user_text = current_utterance(user_text or "")
+        draw_request = self._settings.enable_image_gen and explicit_draw_request(user_text)
+        kwargs = self._request_kwargs(messages, include_image=draw_request)
         kwargs["stream"] = True
-        user_text = last_user_text(messages)
-        draw_request = self._settings.enable_image_gen and wants_drawn_image(user_text)
         log.info("Responses tools: %s", tool_log_names(kwargs.get("tools") or []))
         if draw_request:
             notify_image()
@@ -777,7 +810,7 @@ class GrokClient:
         except Exception as exc:
             raise self._map_api_error(exc) from None
         try:
-            response, searched = consume_response(created, on_search, notify_image)
+            response, searched = consume_response(created, on_search, notify_image if draw_request else None)
         except Exception as exc:
             if isinstance(exc, AIError):
                 raise
@@ -788,7 +821,9 @@ class GrokClient:
         if searched:
             raw = strip_search_preamble(raw)
         finish = "length" if response_was_truncated(response) else "stop"
-        prompt = image_prompt_from_response(response) if self._settings.enable_image_gen else None
+        prompt = image_prompt_from_response(response) if draw_request else None
+        if not draw_request and image_prompt_from_response(response):
+            log.info("generate_image を無視しました。この発言は絵の依頼ではありません")
         if prompt:
             log.info("generate_image ツールを受け取りました prompt_len=%s", len(prompt))
         elif draw_request:
@@ -811,17 +846,26 @@ class GrokClient:
                 filename=filename,
                 searched=searched,
             )
-        if self._settings.enable_image_gen and is_draw_promise(raw):
+        if draw_request and is_draw_promise(raw):
             log.warning("絵の関数呼び出しが無く、約束だけの返事でした")
             raise AIError("ごめん、絵にできなかった。もう一回頼んでくれる？")
 
         text = finalize_answer(raw, finish)
         return ChatReply(text=append_citations(text, citation_urls(response)), searched=searched)
 
-    async def respond(self, messages: list[dict], *, user_id: int, on_search=None, on_image=None) -> ChatReply:
+    async def respond(
+        self,
+        messages: list[dict],
+        *,
+        user_id: int,
+        on_search=None,
+        on_image=None,
+        user_text: str | None = None,
+    ) -> ChatReply:
         token = _reply_user.set(user_id)
         search_token = _on_search.set(on_search)
         image_token = _on_image.set(on_image)
+        text_token = _user_text.set(user_text)
         try:
             result = await asyncio.wait_for(
                 asyncio.to_thread(self._complete_blocking, messages),
@@ -834,6 +878,7 @@ class GrokClient:
             _reply_user.reset(token)
             _on_search.reset(search_token)
             _on_image.reset(image_token)
+            _user_text.reset(text_token)
         if isinstance(result, ChatReply):
             return result
         return ChatReply(text=str(result))

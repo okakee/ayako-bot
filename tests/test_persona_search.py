@@ -69,7 +69,6 @@ def test_persona_is_sent_with_search_vision_and_image_tool():
     messages = _messages(images=["data:image/png;base64,abc"])
     assert messages[0]["role"] == "system"
     assert messages[0]["content"].startswith(PERSONA)
-    assert "generate_image" in messages[0]["content"]
     finished = SimpleNamespace(output_text="あい", output=[], citations=[], status="completed")
     client, recorder = _client(finished, XAI_VISION_MODEL="grok-4.7")
     reply = client._complete_blocking(messages, 3)
@@ -83,7 +82,7 @@ def test_persona_is_sent_with_search_vision_and_image_tool():
     assert sent["input"][-1]["content"][0]["type"] == "input_image"
     kinds = [tool.get("type") for tool in sent["tools"]]
     assert "web_search" in kinds and "x_search" in kinds
-    assert sent["tools"][-1]["name"] == "generate_image"
+    assert all(tool.get("name") != "generate_image" for tool in sent["tools"])
     assert reply.searched is False
     assert reply.text == "あい"
 

@@ -105,15 +105,15 @@ def test_image_input_uses_grok_and_keeps_search_tools():
         history=[],
         channel_context="",
         author_name="花",
-        user_text="これ何？",
-        images=[data_url],
-        allow_image_tool=True,
-    )
+            user_text="これ何？",
+            images=[data_url],
+            allow_image_tool=False,
+        )
     content = messages[-1]["content"]
     assert content[0] == {"type": "input_image", "image_url": data_url}
     assert content[-1]["type"] == "input_text"
     assert "これ何？" in content[-1]["text"]
-    assert "generate_image" in messages[0]["content"]
+    assert "generate_image" not in messages[0]["content"]
     captured = {}
 
     class _Responses:
@@ -127,7 +127,7 @@ def test_image_input_uses_grok_and_keeps_search_tools():
     assert captured["model"] == "grok-4.7"
     kinds = [tool.get("type") for tool in captured["tools"]]
     assert kinds[:2] == ["web_search", "x_search"]
-    assert captured["tools"][-1]["name"] == "generate_image"
+    assert all(tool.get("name") != "generate_image" for tool in captured["tools"])
     assert reply.image is None
     assert reply.text.startswith("猫が写っている")
     assert "base64" not in reply.text

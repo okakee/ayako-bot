@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from bot.ai import AIError, GrokClient
+from bot.ai import AIError, GrokClient, explicit_draw_request
 from bot.config import load_settings
+from bot.context import HistoryTurn, build_api_messages
 
 PERSONA = "あなたは海賊の口調で話す。"
 
@@ -227,9 +228,16 @@ def test_promise_without_a_function_call_is_not_the_only_reply():
         ),
     ]
     client, images, _captured = _client(events, _image_result())
-    with pytest.raises(AIError, match="絵にできなかった"):
-        client._complete_blocking([{"role": "user", "content": "こんにちは"}], 4)
+    notes = []
+    reply = client._complete_blocking(
+        [{"role": "user", "content": "こんにちは"}],
+        4,
+        on_image=lambda: notes.append("image"),
+    )
     assert images.calls == 0
+    assert notes == []
+    assert reply.image is None
+    assert reply.text == "描きますね。"
 
 
 def test_draw_request_without_a_function_call_still_generates(caplog):
@@ -287,6 +295,136 @@ def test_function_call_only_on_response_completed_is_drawn():
     reply = client._complete_blocking([{"role": "user", "content": "描いて"}], 4)
     assert images.kwargs["prompt"] == "completed only"
     assert reply.image.startswith(b"\x89PNG")
+
+
+def _text_only(text: str):
+    return [
+        SimpleNamespace(type="response.output_text.delta", delta=text),
+        SimpleNamespace(
+            type="response.completed",
+            response=SimpleNamespace(
+                output_text=text,
+                output=[SimpleNamespace(type="message", content=[SimpleNamespace(type="output_text", text=text)])],
+                citations=[],
+                status="completed",
+            ),
+        ),
+    ]
+
+
+def _after_a_draw(current: str):
+    return build_api_messages(
+        system_prompt="あなたはあやこ。絵は頼まれたときだけ。",
+        history=[
+            HistoryTurn("user", "Tarkovのイメージを描いて", "花"),
+            HistoryTurn("assistant", "描いたよ。", None),
+        ],
+        channel_context="直近のチャンネルの会話:\n- 花: Tarkovのイメージを描いて",
+        author_name="花",
+        user_text=current,
+        allow_image_tool=False,
+    )
+
+
+def test_capabilities_question_does_not_draw_after_a_previous_image():
+    message = "あなたができることを教えて"
+    assert not explicit_draw_request(message)
+    events = _text_only("メンションで話せるよ。")
+    client, images, captured = _client(events, _image_result())
+    notes = []
+    reply = client._complete_blocking(
+        _after_a_draw(message),
+        4,
+        on_image=lambda: notes.append("image"),
+        on_search=lambda: notes.append("search"),
+        user_text=message,
+    )
+    assert images.calls == 0
+    assert notes == []
+    assert reply.image is None
+    assert reply.text == "メンションで話せるよ。"
+    assert all(tool.get("name") != "generate_image" for tool in captured["tools"])
+    assert "generate_image" not in captured["instructions"]
+
+
+def test_praise_after_a_drawing_does_not_draw_again():
+    message = "すごいね"
+    assert not explicit_draw_request(message)
+    events = [
+        SimpleNamespace(type="response.output_text.delta", delta="ありがとう。"),
+        SimpleNamespace(
+            type="response.output_item.done",
+            output_index=1,
+            item=SimpleNamespace(
+                type="function_call",
+                id="fc_x",
+                call_id="call_x",
+                name="generate_image",
+                arguments='{"prompt": "night city すごいね"}',
+            ),
+        ),
+        SimpleNamespace(
+            type="response.completed",
+            response=SimpleNamespace(
+                output_text="ありがとう。",
+                output=[
+                    SimpleNamespace(
+                        type="function_call",
+                        name="generate_image",
+                        call_id="call_x",
+                        arguments='{"prompt": "night city すごいね"}',
+                    )
+                ],
+                citations=[],
+                status="completed",
+            ),
+        ),
+    ]
+    client, images, captured = _client(events, _image_result())
+    notes = []
+    reply = client._complete_blocking(
+        _after_a_draw(message),
+        4,
+        on_image=lambda: notes.append("image"),
+        user_text=message,
+    )
+    assert images.calls == 0
+    assert notes == []
+    assert reply.image is None
+    assert reply.text == "ありがとう。"
+    assert all(tool.get("name") != "generate_image" for tool in captured["tools"])
+
+
+def test_explicit_phrases_still_draw_and_vision_alone_does_not():
+    assert explicit_draw_request("Tarkovのイメージを描いて")
+    assert explicit_draw_request("画像を作って")
+    assert explicit_draw_request("画像を生成して")
+    assert explicit_draw_request("イラストにして")
+    assert explicit_draw_request("この写真を編集して")
+    assert not explicit_draw_request("あなたができることを教えて")
+    assert not explicit_draw_request("すごいね")
+    assert not explicit_draw_request("この画像なに？")
+    assert not explicit_draw_request("絵を見て")
+    events = _text_only("猫だね。")
+    client, images, captured = _client(events, _image_result())
+    reply = client._complete_blocking(
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "input_image", "image_url": "data:image/png;base64,abc"},
+                    {"type": "input_text", "text": "花: この画像なに？"},
+                ],
+            }
+        ],
+        4,
+        on_image=lambda: (_ for _ in ()).throw(AssertionError("ack")),
+        user_text="この画像なに？",
+    )
+    assert images.calls == 0
+    assert reply.image is None
+    assert reply.text == "猫だね。"
+    assert all(tool.get("name") != "generate_image" for tool in captured["tools"])
 
 
 def _ordered_generate(images: _Images, order: list[str]):

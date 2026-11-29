@@ -9,7 +9,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.ai import AIError, ChatReply, image_ack, search_ack
+from bot.ai import AIError, ChatReply, explicit_draw_request, image_ack, search_ack
 from bot.config import guild_allowed
 from bot.context import (
     build_api_messages,
@@ -341,6 +341,7 @@ class ChatCog(commands.Cog):
         model_text = text.strip() or ("この画像について教えて。" if batch.accepted else "")
         if batch.truncated:
             model_text = f"{model_text}\n（画像は{MAX_IMAGES}枚まで見た）".strip()
+        draw_request = settings.enable_image_gen and explicit_draw_request(text)
         messages = build_api_messages(
             system_prompt=settings.system_prompt,
             history=history,
@@ -348,9 +349,15 @@ class ChatCog(commands.Cog):
             author_name=author_name,
             user_text=model_text,
             images=batch.data_urls or None,
-            allow_image_tool=settings.enable_image_gen,
+            allow_image_tool=draw_request,
         )
-        reply = await self.bot.ai.respond(messages, user_id=user_id, on_search=on_search, on_image=on_image)
+        reply = await self.bot.ai.respond(
+            messages,
+            user_id=user_id,
+            on_search=on_search,
+            on_image=on_image if draw_request else None,
+            user_text=text,
+        )
         visible = reply.text
         if batch.unreadable:
             visible = f"{visible}\n一部の画像は読めなかったよ。"
