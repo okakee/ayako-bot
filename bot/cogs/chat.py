@@ -30,9 +30,9 @@ from bot.vision import (
     ImageCandidate,
     ImageSkip,
     fetch_https_image,
-    image_kind,
     memory_user_text,
     prepare_batch,
+    worth_reading,
 )
 
 log = logging.getLogger(__name__)
@@ -338,6 +338,12 @@ class ChatCog(commands.Cog):
         )
         recent = await self._recent(channel, skip_message_id)
         batch = images or ImageBatch([], 0, 0, 0, False)
+        log.info(
+            "vision: %s images (unreadable=%s skipped=%s)",
+            batch.accepted,
+            batch.unreadable,
+            batch.skipped_non_image,
+        )
         model_text = text.strip() or ("この画像について教えて。" if batch.accepted else "")
         if batch.truncated:
             model_text = f"{model_text}\n（画像は{MAX_IMAGES}枚まで見た）".strip()
@@ -372,7 +378,7 @@ class ChatCog(commands.Cog):
 
     def _search_hook(self, send, seed: str):
         loop = asyncio.get_running_loop()
-        ack = search_ack(seed)
+        ack = search_ack(seed, self.bot.settings.search_acks)
 
         def on_search() -> None:
             future = asyncio.run_coroutine_threadsafe(send(ack), loop)
@@ -385,7 +391,7 @@ class ChatCog(commands.Cog):
 
     def _image_hook(self, send, seed: str):
         loop = asyncio.get_running_loop()
-        ack = image_ack(seed)
+        ack = image_ack(seed, self.bot.settings.image_acks)
 
         def on_image() -> None:
             future = asyncio.run_coroutine_threadsafe(send(ack), loop)
@@ -415,18 +421,22 @@ class ChatCog(commands.Cog):
         skipped = 0
         for attachment in attachments:
             filename = attachment.filename or ""
-            if image_kind(filename, attachment.content_type) is None:
+            content_type = getattr(attachment, "content_type", None)
+            if not worth_reading(filename, content_type):
                 skipped += 1
+                log.info("vision: skip name=%s type=%s reason=not-image", filename or "?", content_type or "")
                 continue
             if attachment.size and attachment.size > MAX_IMAGE_BYTES:
                 unreadable += 1
+                log.info("vision: skip name=%s reason=too-large", filename or "?")
                 continue
             try:
                 data = await attachment.read()
             except (discord.HTTPException, OSError):
                 unreadable += 1
+                log.info("vision: skip name=%s reason=read-failed", filename or "?")
                 continue
-            candidates.append(ImageCandidate(filename, attachment.content_type, data))
+            candidates.append(ImageCandidate(filename or "photo", content_type, data))
         for embed in embeds:
             for media in (embed.image, embed.thumbnail):
                 url = getattr(media, "url", None) if media is not None else None
@@ -450,11 +460,22 @@ class ChatCog(commands.Cog):
 
     async def _send_reply(self, channel, reply: ChatReply, *, reply_to: discord.Message | None) -> None:
         file = discord.File(io.BytesIO(reply.image), filename=reply.filename) if reply.image else None
-        await deliver_channel(channel, reply.text, reply_to=reply_to, allowed_mentions=SILENT_MENTIONS, file=file)
+        if not (reply.text or "").strip() and file is None:
+            log.warning("Discordへ投稿しませんでした reason=empty text_len=0")
+            return
+        posted = await deliver_channel(channel, reply.text, reply_to=reply_to, allowed_mentions=SILENT_MENTIONS, file=file)
+        if posted:
+            log.info("Discordへ投稿 text_len=%s image=%s", len(reply.text or ""), bool(reply.image))
+        else:
+            log.warning("Discordへ投稿しませんでした reason=send-failed text_len=%s", len(reply.text or ""))
 
     async def _send_interaction(self, interaction: discord.Interaction, reply: ChatReply) -> None:
         file = discord.File(io.BytesIO(reply.image), filename=reply.filename) if reply.image else None
+        if not (reply.text or "").strip() and file is None:
+            log.warning("Discordへ投稿しませんでした reason=empty text_len=0")
+            return
         await deliver_interaction(interaction, reply.text, allowed_mentions=SILENT_MENTIONS, file=file)
+        log.info("Discordへ投稿 text_len=%s image=%s", len(reply.text or ""), bool(reply.image))
 
     async def _recent(self, channel, skip_message_id: int | None) -> list[tuple[str, str]]:
         limit = self.bot.settings.recent_channel_messages

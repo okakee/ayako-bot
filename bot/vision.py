@@ -60,6 +60,16 @@ class ImageBatch:
         return f"[画像{self.accepted}枚]"
 
 
+def worth_reading(filename: str, content_type: str | None) -> bool:
+    """Download when it might be an image. Sniff the bytes afterwards."""
+    if image_kind(filename, content_type):
+        return True
+    mime = (content_type or "").split(";", 1)[0].strip().lower()
+    if mime in {"", "application/octet-stream", "binary/octet-stream"}:
+        return True
+    return mime.startswith("image/")
+
+
 def image_kind(filename: str, content_type: str | None) -> str | None:
     mime = (content_type or "").split(";", 1)[0].strip().lower()
     if mime in _MIME_KIND:

@@ -125,9 +125,8 @@ def test_image_input_uses_grok_and_keeps_search_tools():
     client._client = SimpleNamespace(responses=_Responses(), images=_Images(None))
     reply = client._complete_blocking(messages, 7)
     assert captured["model"] == "grok-4.7"
-    kinds = [tool.get("type") for tool in captured["tools"]]
-    assert kinds[:2] == ["web_search", "x_search"]
-    assert all(tool.get("name") != "generate_image" for tool in captured["tools"])
+    assert "web_search" not in [tool.get("type") for tool in captured.get("tools") or []]
+    assert all(tool.get("name") != "generate_image" for tool in captured.get("tools") or [])
     assert reply.image is None
     assert reply.text.startswith("猫が写っている")
     assert "base64" not in reply.text

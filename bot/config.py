@@ -6,6 +6,17 @@ from datetime import timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+DEFAULT_SEARCH_ACKS = (
+    "少し調べてみますね。",
+    "確認してみますね。",
+    "調べてみます。",
+)
+DEFAULT_IMAGE_ACKS = (
+    "描いてみますね。",
+    "絵にしてみますね。",
+    "描きますね。",
+)
+
 DEFAULT_SYSTEM_PROMPT = """\
 あなたは友好的でカジュアルな日本語のアシスタントです。
 友達に話しかけるような自然な口調で答えてください。丁寧すぎず、でも乱暴にはしません。
@@ -49,6 +60,8 @@ class Settings:
     allowed_guild_ids: frozenset[int]
     system_prompt: str
     persona_source: str
+    search_acks: tuple[str, ...]
+    image_acks: tuple[str, ...]
     max_context_messages: int
     max_context_chars: int
     recent_channel_messages: int
@@ -104,6 +117,8 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         allowed_guild_ids=_guild_ids(env.get("ALLOWED_GUILD_IDS", "")),
         system_prompt=(_loaded := _system_prompt(env))[0],
         persona_source=_loaded[1],
+        search_acks=_phrases(env, "ACK_SEARCH", DEFAULT_SEARCH_ACKS),
+        image_acks=_phrases(env, "ACK_IMAGE", DEFAULT_IMAGE_ACKS),
         max_context_messages=_int(env, "MAX_CONTEXT_MESSAGES", 12, minimum=1, maximum=40),
         max_context_chars=_int(env, "MAX_CONTEXT_CHARS", 12000, minimum=500, maximum=100000),
         recent_channel_messages=_int(env, "RECENT_CHANNEL_MESSAGES", 8, minimum=0, maximum=30),
@@ -140,6 +155,14 @@ def _required(env: dict[str, str], key: str, hint: str) -> str:
 def _text(env: dict[str, str], key: str, default: str) -> str:
     value = env.get(key, "").strip()
     return value or default
+
+
+def _phrases(env: dict[str, str], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    raw = env.get(key, "").strip()
+    if not raw:
+        return default
+    parts = tuple(part.strip() for part in raw.split("|") if part.strip())
+    return parts or default
 
 
 def persona_status_line(settings: Settings) -> str:

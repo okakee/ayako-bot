@@ -5,13 +5,14 @@ import base64
 import contextvars
 import json
 import logging
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
-from bot.config import Settings
+from bot.config import DEFAULT_IMAGE_ACKS, DEFAULT_SEARCH_ACKS, Settings
 from bot.quota import DailyCap
 from bot.vision import fetch_https_image, filename_for_bytes
 
@@ -30,18 +31,8 @@ _reply_user: contextvars.ContextVar[int] = contextvars.ContextVar("ayako_reply_u
 _on_search: contextvars.ContextVar = contextvars.ContextVar("ayako_on_search", default=None)
 _on_image: contextvars.ContextVar = contextvars.ContextVar("ayako_on_image", default=None)
 _user_text: contextvars.ContextVar[str | None] = contextvars.ContextVar("ayako_user_text", default=None)
-SEARCH_ACKS = (
-    "ちょっと調べてみるね",
-    "今調べてみるね",
-    "調べてみるね",
-    "ちょっと見てくるね",
-    "確認してみるね",
-)
-IMAGE_ACKS = (
-    "描くね。",
-    "描いてみるね。",
-    "今描くね。",
-)
+SEARCH_ACKS = DEFAULT_SEARCH_ACKS
+IMAGE_ACKS = DEFAULT_IMAGE_ACKS
 _DRAW_PROMISES = (
     "描きます",
     "描くね",
@@ -75,7 +66,23 @@ _PREAMBLE_PREFIXES = SEARCH_ACKS + (
     "今まとめて見るね",
     "まとめてみるね",
     "ちょっとまとめるね",
+    "ちょっと調べてみるね",
+    "今調べてみるね",
+    "調べてみるね",
+    "確認してみるね",
 )
+_LOOK_PROMISES = (
+    "確認します",
+    "確認してみ",
+    "拝見します",
+    "見てみます",
+    "見てみる",
+    "調べてみます",
+    "調べてみる",
+    "写っているものを確認",
+)
+_EMPTY_AFTER_STRIP = "調べましたが、うまくまとめられませんでした。もう一度聞いてもらえますか。"
+_IMAGE_LOOK_FALLBACK = "写真は受け取りましたが、説明をまとめられませんでした。もう一度聞いてもらえますか。"
 MAX_IMAGE_PROMPT_CHARS = 1000
 
 IMAGE_FUNCTION = {
@@ -110,14 +117,44 @@ class ChatReply:
     searched: bool = False
 
 
-def search_ack(seed: str) -> str:
-    total = sum(ord(char) for char in seed) or len(SEARCH_ACKS)
-    return SEARCH_ACKS[total % len(SEARCH_ACKS)]
+def search_ack(seed: str, phrases: tuple[str, ...] | None = None) -> str:
+    pool = phrases or SEARCH_ACKS
+    total = sum(ord(char) for char in seed) or len(pool)
+    return pool[total % len(pool)]
 
 
-def image_ack(seed: str) -> str:
-    total = sum(ord(char) for char in seed) or len(IMAGE_ACKS)
-    return IMAGE_ACKS[total % len(IMAGE_ACKS)]
+def image_ack(seed: str, phrases: tuple[str, ...] | None = None) -> str:
+    pool = phrases or IMAGE_ACKS
+    total = sum(ord(char) for char in seed) or len(pool)
+    return pool[total % len(pool)]
+
+
+def is_look_promise(text: str) -> bool:
+    """A whole reply that only says it will look, with no description after it."""
+    body = text.strip().strip("。.!！ 　")
+    if not body or "\n" in body or len(body) > 40 or "、" in body:
+        return False
+    endings = (
+        "確認しますね",
+        "確認します",
+        "確認してみますね",
+        "拝見しますね",
+        "拝見します",
+        "見てみますね",
+        "見てみます",
+        "調べてみますね",
+        "調べてみます",
+        "写っているものを確認しますね",
+    )
+    return any(body.endswith(ending) for ending in endings)
+
+
+def suppress_search_for_image(text: str, messages: list[dict]) -> bool:
+    """A question about an attached photo should be answered from the photo."""
+    if not message_has_images(messages):
+        return False
+    compact = "".join(current_utterance(text).split())
+    return not any(word in compact for word in ("調べ", "検索", "ニュース", "最新", "ツイート", "Xで"))
 
 
 def is_draw_promise(text: str) -> bool:
@@ -270,10 +307,14 @@ def search_tools(*, enable_web_search: bool, enable_x_search: bool) -> list[dict
     return tools
 
 
-def request_tools(settings: Settings, *, include_image: bool = False) -> list[dict]:
-    tools: list[dict] = search_tools(
-        enable_web_search=settings.enable_web_search,
-        enable_x_search=settings.enable_x_search,
+def request_tools(settings: Settings, *, include_image: bool = False, include_search: bool = True) -> list[dict]:
+    tools: list[dict] = (
+        search_tools(
+            enable_web_search=settings.enable_web_search,
+            enable_x_search=settings.enable_x_search,
+        )
+        if include_search
+        else []
     )
     if settings.enable_image_gen and include_image:
         tools.append(IMAGE_FUNCTION)
@@ -624,22 +665,60 @@ def citation_urls(response) -> list[str]:
     return found
 
 
+_URL_RE = re.compile(r"https?://[^\s)>\]]+")
+_X_STATUS_RE = re.compile(
+    r"https?://(?:www\.)?(?:x|twitter)\.com/(?:i/status/|[^/?#\s]+/status/)(\d+)",
+    re.IGNORECASE,
+)
+
+
+def canonical_url(url: str) -> str:
+    cleaned = url.strip().rstrip(").,、。]>\"'")
+    match = _X_STATUS_RE.search(cleaned)
+    if match:
+        return f"https://x.com/i/status/{match.group(1)}"
+    base = cleaned.split("#", 1)[0].split("?", 1)[0].rstrip("/")
+    if base.startswith("http://"):
+        base = "https://" + base[len("http://") :]
+    return base
+
+
 def append_citations(text: str, urls: Iterable[str], *, limit: int = MAX_CITATION_LINKS) -> str:
+    """Keep a single 出典 section. x.com status URLs that name the same post collapse."""
+    body_lines: list[str] = []
+    pulled: list[str] = []
+    in_sources = False
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if stripped in {"出典:", "出典"} or stripped.startswith("出典:"):
+            in_sources = True
+            pulled.extend(_URL_RE.findall(stripped))
+            continue
+        if in_sources:
+            found = _URL_RE.findall(stripped)
+            if found or not stripped:
+                pulled.extend(found)
+                continue
+            in_sources = False
+        body_lines.append(line)
+    body = "\n".join(body_lines).strip()
+    body_urls = {canonical_url(url) for url in _URL_RE.findall(body)}
     picked: list[str] = []
     seen: set[str] = set()
-    for raw in urls:
+    for raw in list(pulled) + list(urls):
         url = (raw or "").strip()
         if not url.startswith(("https://", "http://")):
             continue
-        if url in seen or url in text:
+        key = canonical_url(url)
+        if not key or key in seen or key in body_urls:
             continue
-        seen.add(url)
-        picked.append(url)
+        seen.add(key)
+        picked.append(key)
         if len(picked) >= limit:
             break
     if not picked:
-        return text
-    return text + "\n\n出典:\n" + "\n".join(picked)
+        return body
+    return body + "\n\n出典:\n" + "\n".join(picked)
 
 
 class GrokClient:
@@ -663,7 +742,7 @@ class GrokClient:
             return self._settings.xai_vision_model
         return self._settings.xai_model
 
-    def _request_kwargs(self, messages: list[dict], *, include_image: bool = False) -> dict:
+    def _request_kwargs(self, messages: list[dict], *, include_image: bool = False, include_search: bool = True) -> dict:
         settings = self._settings
         kwargs: dict = {
             "model": self._model_for(messages),
@@ -672,7 +751,7 @@ class GrokClient:
             "temperature": settings.xai_temperature,
             "reasoning": {"effort": settings.xai_reasoning_effort},
         }
-        tools = request_tools(settings, include_image=include_image)
+        tools = request_tools(settings, include_image=include_image, include_search=include_search)
         search = search_tools(
             enable_web_search=settings.enable_web_search,
             enable_x_search=settings.enable_x_search,
@@ -684,7 +763,7 @@ class GrokClient:
             kwargs["instructions"] = instruction
         if tools:
             kwargs["tools"] = tools
-        if search:
+        if include_search and search:
             kwargs["max_tool_calls"] = settings.xai_max_tool_calls
             # xAI caps agent turns separately from the Responses max_tool_calls field.
             kwargs["extra_body"] = {"max_turns": settings.xai_max_tool_calls}
@@ -773,6 +852,7 @@ class GrokClient:
         on_search=None,
         on_image=None,
         user_text: str | None = None,
+        _image_followup: bool = False,
     ) -> ChatReply:
         if user_id is None:
             user_id = _reply_user.get()
@@ -800,7 +880,8 @@ class GrokClient:
 
         user_text = current_utterance(user_text or "")
         draw_request = self._settings.enable_image_gen and explicit_draw_request(user_text)
-        kwargs = self._request_kwargs(messages, include_image=draw_request)
+        include_search = not suppress_search_for_image(user_text, messages)
+        kwargs = self._request_kwargs(messages, include_image=draw_request, include_search=include_search)
         kwargs["stream"] = True
         log.info("Responses tools: %s", tool_log_names(kwargs.get("tools") or []))
         if draw_request:
@@ -819,8 +900,38 @@ class GrokClient:
 
         raw = response_output_text(response).strip()
         if searched:
-            raw = strip_search_preamble(raw)
+            stripped = strip_search_preamble(raw)
+            if raw and not stripped:
+                log.warning("投稿する本文が空です reason=preamble-strip")
+                raw = _EMPTY_AFTER_STRIP
+            else:
+                raw = stripped
         finish = "length" if response_was_truncated(response) else "stop"
+        if (
+            not draw_request
+            and message_has_images(messages)
+            and is_look_promise(raw)
+            and not _image_followup
+        ):
+            log.info("Responses follow-up: 画像の説明を取り直します")
+            follow = list(messages) + [
+                {"role": "assistant", "content": raw},
+                {
+                    "role": "user",
+                    "content": "添付した画像を見て、何が写っているかこの返事で答えてください。確認する、調べる、とは書かないでください。",
+                },
+            ]
+            return self._complete_blocking(
+                follow,
+                user_id,
+                on_search=None,
+                on_image=None,
+                user_text="これは何",
+                _image_followup=True,
+            )
+        if is_look_promise(raw) and not draw_request:
+            log.warning("投稿する本文が確認の約束だけです reason=look-promise")
+            raw = _IMAGE_LOOK_FALLBACK if message_has_images(messages) else _EMPTY_AFTER_STRIP
         prompt = image_prompt_from_response(response) if draw_request else None
         if not draw_request and image_prompt_from_response(response):
             log.info("generate_image を無視しました。この発言は絵の依頼ではありません")

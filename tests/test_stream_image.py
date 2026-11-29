@@ -424,7 +424,7 @@ def test_explicit_phrases_still_draw_and_vision_alone_does_not():
     assert images.calls == 0
     assert reply.image is None
     assert reply.text == "猫だね。"
-    assert all(tool.get("name") != "generate_image" for tool in captured["tools"])
+    assert all(tool.get("name") != "generate_image" for tool in captured.get("tools") or [])
 
 
 def _ordered_generate(images: _Images, order: list[str]):
