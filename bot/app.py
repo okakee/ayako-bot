@@ -219,7 +219,14 @@ def run_bot(settings: Settings) -> int:
     if settings.enable_schedule:
         modules += ", schedule"
     log.info("モジュール: %s", modules)
-    log.info("モデル: %s（reasoning=%s）", settings.xai_model, settings.xai_reasoning_effort)
+    log.info(
+        "モデル: %s（reasoning=%s web_search=%s x_search=%s max_tool_calls=%s）",
+        settings.xai_model,
+        settings.xai_reasoning_effort,
+        settings.enable_web_search,
+        settings.enable_x_search,
+        settings.xai_max_tool_calls,
+    )
     bot.start_watchdog()
     try:
         bot.run(settings.discord_token, log_handler=None)

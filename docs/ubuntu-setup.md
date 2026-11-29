@@ -119,6 +119,9 @@ TIMEZONE=Asia/Tokyo
 DB_PATH=data/bot.db
 GATEWAY_WATCHDOG_SECONDS=120
 LOG_LEVEL=INFO
+ENABLE_WEB_SEARCH=true
+ENABLE_X_SEARCH=true
+XAI_MAX_TOOL_CALLS=5
 ```
 
 `persona.txt` はリポジトリに入っていない。`.env` の隣、リポジトリのルートに置く。この手順では `/opt/ayako-bot/persona.txt` で、`.env` の `SYSTEM_PROMPT_FILE=persona.txt` と組み合わせる。自分で書いていい。`SYSTEM_PROMPT` も書いてあると、こっちが優先されるよ。
@@ -173,7 +176,17 @@ sudo journalctl -u ayako -f
 
 ## 4. 更新と生存確認
 
-コードを更新するときは、引いて入れ直して再起動するよ。`.env` や `persona.txt`、`data/` は git に入っていないのでそのまま残る。
+### アップデート手順
+
+`/opt/ayako-bot` で、コードを引いて依存を入れ直し、サービスを再起動する。
+
+```bash
+git pull
+pip install -r requirements.txt
+sudo systemctl restart ayako-bot
+```
+
+このガイドで作ったユニット名は `ayako` だよ。そのときは `sudo systemctl restart ayako` にする。`git pull` と `pip` はユーザー ayako で実行する（下のコマンド）。`.env` や `persona.txt`、`data/` は git に入っていないのでそのまま残る。
 
 ```bash
 sudo -u ayako git -C /opt/ayako-bot pull

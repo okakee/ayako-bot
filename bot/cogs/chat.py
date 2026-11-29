@@ -195,13 +195,14 @@ class ChatCog(commands.Cog):
             return
         await interaction.response.defer()
         try:
-            answer = await self._compose(
-                channel=channel,
-                user_id=interaction.user.id,
-                author_name=interaction.user.display_name,
-                text=question,
-                skip_message_id=None,
-            )
+            async with channel.typing():
+                answer = await self._compose(
+                    channel=channel,
+                    user_id=interaction.user.id,
+                    author_name=interaction.user.display_name,
+                    text=question,
+                    skip_message_id=None,
+                )
         except AIError as exc:
             await interaction.followup.send(exc.user_message)
             return

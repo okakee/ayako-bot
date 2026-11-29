@@ -39,6 +39,9 @@ class Settings:
     xai_max_tokens: int
     xai_temperature: float
     xai_timeout_seconds: float
+    enable_web_search: bool
+    enable_x_search: bool
+    xai_max_tool_calls: int
     allowed_guild_ids: frozenset[int]
     system_prompt: str
     max_context_messages: int
@@ -86,6 +89,9 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         xai_max_tokens=_int(env, "XAI_MAX_TOKENS", 1024, minimum=64, maximum=8192),
         xai_temperature=_float(env, "XAI_TEMPERATURE", 0.7, minimum=0.0, maximum=2.0),
         xai_timeout_seconds=_float(env, "XAI_TIMEOUT_SECONDS", 90.0, minimum=10.0, maximum=600.0),
+        enable_web_search=_bool(env, "ENABLE_WEB_SEARCH", True),
+        enable_x_search=_bool(env, "ENABLE_X_SEARCH", True),
+        xai_max_tool_calls=_int(env, "XAI_MAX_TOOL_CALLS", 5, minimum=1, maximum=20),
         allowed_guild_ids=_guild_ids(env.get("ALLOWED_GUILD_IDS", "")),
         system_prompt=_system_prompt(env),
         max_context_messages=_int(env, "MAX_CONTEXT_MESSAGES", 12, minimum=1, maximum=40),

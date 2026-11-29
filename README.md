@@ -73,6 +73,16 @@ https://discord.com/api/oauth2/authorize?client_id=アプリケーションID&pe
 
 Grok は考えるのにトークンを使います。初期設定の `XAI_REASONING_EFFORT=low` は、雑談向けに遅さと料金を抑えた値です。考えさせたいときは `medium` や `high` にします。`high` は遅く、料金も増えます。
 
+最近の出来事や「調べて」と言われたことは、[Responses API](https://docs.x.ai/developers/tools/overview) のサーバー側ツール `web_search` と `x_search` で、その返事の中で調べます。モデルが必要だと判断したときだけ検索します。初期値は両方オンです。
+
+```
+ENABLE_WEB_SEARCH=true
+ENABLE_X_SEARCH=true
+XAI_MAX_TOOL_CALLS=5
+```
+
+`XAI_MAX_TOOL_CALLS` は 1 回の返事で使う検索の上限です。API の `max_tool_calls` と `max_turns` の両方に渡します。ウェブ検索は 1,000 回あたり $5、X 検索は取得した投稿 1,000 件あたり $5、プロフィール 1,000 件あたり $10 で、モデルのトークン代は別です。失敗した呼び出しは課金されません。検索中は入力中の表示を出し、約 90 秒（`XAI_TIMEOUT_SECONDS`）で切れたら短い謝罪を返します。出典は返事の末尾に最大 5 件付けます。
+
 返事が途中で切れるときは `XAI_MAX_TOKENS` を 2048 などに上げます。利用状況と料金は xAI のコンソールで確認できます。
 
 ## 3. 手元で動かす

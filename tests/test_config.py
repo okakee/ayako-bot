@@ -25,6 +25,9 @@ def test_defaults_are_a_general_japanese_assistant():
     assert settings.xai_model == "grok-4.7"
     assert settings.xai_base_url == "https://api.x.ai/v1"
     assert settings.xai_reasoning_effort == "low"
+    assert settings.enable_web_search is True
+    assert settings.enable_x_search is True
+    assert settings.xai_max_tool_calls == 5
     assert settings.allowed_guild_ids == frozenset({10, 20})
     assert settings.enable_recruit is False
     assert settings.enable_schedule is False
@@ -55,6 +58,10 @@ def test_invalid_values_are_explained_in_japanese():
         load_settings(_env(ALLOWED_GUILD_IDS="abc"))
     with pytest.raises(ConfigError, match="ENABLE_RECRUIT"):
         load_settings(_env(ENABLE_RECRUIT="maybe"))
+    with pytest.raises(ConfigError, match="ENABLE_WEB_SEARCH"):
+        load_settings(_env(ENABLE_WEB_SEARCH="maybe"))
+    with pytest.raises(ConfigError, match="XAI_MAX_TOOL_CALLS"):
+        load_settings(_env(XAI_MAX_TOOL_CALLS="0"))
     with pytest.raises(ConfigError, match="TIMEZONE"):
         load_settings(_env(TIMEZONE="Mars/Olympus"))
     enabled = load_settings(_env(ENABLE_RECRUIT="yes", ENABLE_SCHEDULE="on"))
@@ -75,6 +82,8 @@ def test_help_mentions_optional_modules_only_when_enabled():
 def test_example_persona_matches_the_builtin_prompt():
     text = (ROOT / "persona.example.txt").read_text(encoding="utf-8").strip()
     assert text == DEFAULT_SYSTEM_PROMPT.strip()
+    assert "今調べる" not in text
+    assert "あとで調べる" not in text
 
 
 def test_readme_documents_the_invite_permissions():

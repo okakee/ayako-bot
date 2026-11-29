@@ -73,7 +73,10 @@ def test_build_api_messages_includes_context_and_names():
         author_name="花\n子",
         user_text="今の質問",
     )
-    assert messages[0] == {"role": "system", "content": "人格"}
+    assert messages[0]["role"] == "system"
+    assert messages[0]["content"].startswith("人格\n")
+    assert "今調べる" in messages[0]["content"]
+    assert "あとで" in messages[0]["content"]
     assert messages[1]["content"] == "花: 前の質問"
     assert messages[2] == {"role": "assistant", "content": "前の答え"}
     assert "直近のチャンネルの会話:" in messages[3]["content"]

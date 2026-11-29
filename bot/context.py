@@ -83,6 +83,23 @@ def trim_history(
     return kept
 
 
+# Appended at request time. persona.txt on the server is left unchanged.
+SEARCH_CONDUCT_RULE = (
+    "調べものについて、あとで調べると約束したり、「今調べる」「調べてみるね」だけで返事を終えたりしない。"
+    "検索できるなら、この返事の中で検索して、分かったことまで書いて返す。"
+    "検索できない、または分からないときは、できないとはっきり言う。"
+)
+
+
+def apply_search_conduct(system_prompt: str) -> str:
+    prompt = (system_prompt or "").strip()
+    if SEARCH_CONDUCT_RULE in prompt:
+        return prompt
+    if not prompt:
+        return SEARCH_CONDUCT_RULE
+    return f"{prompt}\n\n{SEARCH_CONDUCT_RULE}"
+
+
 def format_channel_context(lines: list[tuple[str, str]]) -> str:
     if not lines:
         return ""
@@ -98,7 +115,7 @@ def build_api_messages(
     author_name: str,
     user_text: str,
 ) -> list[dict[str, str]]:
-    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    messages: list[dict[str, str]] = [{"role": "system", "content": apply_search_conduct(system_prompt)}]
     for turn in history:
         if turn.role == "assistant":
             messages.append({"role": "assistant", "content": turn.content})
