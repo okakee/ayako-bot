@@ -9,7 +9,13 @@ from discord.ext import commands
 
 from bot.ai import AIError
 from bot.config import guild_allowed
-from bot.context import build_api_messages, format_channel_context, strip_bot_mention, trim_history
+from bot.context import (
+    build_api_messages,
+    format_channel_context,
+    managed_role_ids_from_message,
+    strip_bot_mention,
+    trim_history,
+)
 from bot.guards import can_manage, reject_if_not_allowed
 from bot.helptext import help_text
 from bot.messaging import SILENT_MENTIONS, deliver_channel, deliver_interaction
@@ -49,7 +55,9 @@ class ChatCog(commands.Cog):
 
     async def _is_addressed(self, message: discord.Message) -> bool:
         bot_user = self.bot.user
-        if bot_user is not None and bot_user in message.mentions:
+        if bot_user is not None and (
+            bot_user in message.mentions or managed_role_ids_from_message(message, bot_user.id)
+        ):
             return True
         reference = message.reference
         if reference is None or reference.message_id is None:
@@ -85,7 +93,12 @@ class ChatCog(commands.Cog):
                     allowed_mentions=SILENT_MENTIONS,
                 )
             return
-        text = strip_bot_mention(message.content or "", self.bot.user.id if self.bot.user else 0)
+        bot_id = self.bot.user.id if self.bot.user else 0
+        text = strip_bot_mention(
+            message.content or "",
+            bot_id,
+            managed_role_ids_from_message(message, bot_id),
+        )
         if not text:
             await deliver_channel(message.channel, _EMPTY_MENTION, reply_to=message, allowed_mentions=SILENT_MENTIONS)
             return

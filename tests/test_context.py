@@ -1,10 +1,56 @@
-from bot.context import HistoryTurn, build_api_messages, format_channel_context, strip_bot_mention, trim_history
+from types import SimpleNamespace
+
+from bot.context import (
+    HistoryTurn,
+    build_api_messages,
+    format_channel_context,
+    managed_role_ids_from_message,
+    role_ids_addressing_bot,
+    strip_bot_mention,
+    trim_history,
+)
 
 
 def test_strip_bot_mention():
     assert strip_bot_mention("<@123> 明日の天気は？", 123) == "明日の天気は？"
     assert strip_bot_mention("<@!123> ねえ", 123) == "ねえ"
     assert strip_bot_mention("<@99> そのまま", 123) == "<@99> そのまま"
+
+
+def test_managed_role_mention_counts_as_the_bot_and_is_stripped():
+    content = "<@&555> 今日の夜ご飯"
+    assert role_ids_addressing_bot(content, bot_id=42, self_role_id=555) == [555]
+    assert role_ids_addressing_bot(content, bot_id=42, self_role_id=None, mentioned_roles=[(555, 42)]) == [555]
+    assert strip_bot_mention(content, 42, [555]) == "今日の夜ご飯"
+    assert strip_bot_mention("<@42> <@&555> 続き", 42, [555]) == "続き"
+
+
+def test_other_role_mentions_are_left_alone():
+    content = "<@&777> みんなで"
+    assert role_ids_addressing_bot(content, bot_id=42, self_role_id=555, mentioned_roles=[(777, None)]) == []
+    assert role_ids_addressing_bot(content, bot_id=42, mentioned_roles=[(777, 99)]) == []
+    assert strip_bot_mention(content, 42, []) == content
+
+
+def test_message_helper_uses_self_role_or_role_tag():
+    via_self_role = SimpleNamespace(
+        content="<@&555> 聞こえる？",
+        guild=SimpleNamespace(self_role=SimpleNamespace(id=555)),
+        role_mentions=[],
+    )
+    via_tag = SimpleNamespace(
+        content="<@&555> 聞こえる？",
+        guild=SimpleNamespace(self_role=None),
+        role_mentions=[SimpleNamespace(id=555, tags=SimpleNamespace(bot_id=42))],
+    )
+    someone_else = SimpleNamespace(
+        content="<@&777> 聞こえる？",
+        guild=SimpleNamespace(self_role=SimpleNamespace(id=555)),
+        role_mentions=[SimpleNamespace(id=777, tags=SimpleNamespace(bot_id=99))],
+    )
+    assert managed_role_ids_from_message(via_self_role, 42) == [555]
+    assert managed_role_ids_from_message(via_tag, 42) == [555]
+    assert managed_role_ids_from_message(someone_else, 42) == []
 
 
 def test_trim_history_by_count_and_chars():

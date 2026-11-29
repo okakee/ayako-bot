@@ -1,11 +1,13 @@
 """Build the message list sent to the Grok API."""
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from bot.text import safe_name
 
-_MENTION_RE_TEMPLATE = r"<@!?{bot_id}>"
+_USER_MENTION_TEMPLATE = r"<@!?{bot_id}>"
+_ROLE_MENTION_RE = re.compile(r"<@&(\d+)>")
 
 
 @dataclass(frozen=True)
@@ -15,8 +17,53 @@ class HistoryTurn:
     author_name: str | None = None
 
 
-def strip_bot_mention(content: str, bot_id: int) -> str:
-    text = re.sub(_MENTION_RE_TEMPLATE.format(bot_id=bot_id), "", content)
+def role_ids_addressing_bot(
+    content: str,
+    *,
+    bot_id: int,
+    self_role_id: int | None = None,
+    mentioned_roles: Iterable[tuple[int, int | None]] = (),
+) -> list[int]:
+    """Role mentions that point at this bot's managed integration role.
+
+    ``mentioned_roles`` is ``(role_id, role.tags.bot_id)``. ``self_role_id`` is
+    ``guild.self_role.id`` when Discord has cached that role.
+    """
+    tags_by_id = {role_id: tagged_bot_id for role_id, tagged_bot_id in mentioned_roles}
+    found: list[int] = []
+    for raw_id in _ROLE_MENTION_RE.findall(content or ""):
+        role_id = int(raw_id)
+        if role_id in found:
+            continue
+        if self_role_id is not None and role_id == self_role_id:
+            found.append(role_id)
+            continue
+        if tags_by_id.get(role_id) == bot_id:
+            found.append(role_id)
+    return found
+
+
+def managed_role_ids_from_message(message, bot_id: int) -> list[int]:
+    guild = getattr(message, "guild", None)
+    self_role = getattr(guild, "self_role", None) if guild is not None else None
+    self_role_id = getattr(self_role, "id", None)
+    mentioned: list[tuple[int, int | None]] = []
+    for role in getattr(message, "role_mentions", None) or []:
+        tags = getattr(role, "tags", None)
+        mentioned.append((role.id, getattr(tags, "bot_id", None)))
+    return role_ids_addressing_bot(
+        getattr(message, "content", None) or "",
+        bot_id=bot_id,
+        self_role_id=self_role_id,
+        mentioned_roles=mentioned,
+    )
+
+
+def strip_bot_mention(content: str, bot_id: int, role_ids: Iterable[int] | None = None) -> str:
+    text = re.sub(_USER_MENTION_TEMPLATE.format(bot_id=bot_id), "", content or "")
+    for role_id in role_ids or ():
+        text = re.sub(rf"<@&{int(role_id)}>", "", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
     return re.sub(r"[ \t]+\n", "\n", text).strip()
 
 
