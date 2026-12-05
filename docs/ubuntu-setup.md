@@ -2,13 +2,13 @@
 
 約 40 分 · 中級 · sudo が使える Ubuntu
 
-24 時間動いている Ubuntu に、非公開の GitHub リポジトリからあやこを入れて systemd で常駐させる手順だよ。コマンドはそのまま貼って使えるよ。トークンや API キーはコマンドに書かず、チャットにも貼らないでね。
+24 時間動いている Ubuntu に、GitHub のあやこを入れて systemd で常駐させる手順だよ。コマンドはそのまま貼って使えるよ。トークンや API キーはコマンドに書かず、チャットにも貼らないでね。
 
 ## 用意するもの
 
 - sudo が使える Ubuntu。Python は 3.11 以上（3.12 か 3.13 が無難）
 - サーバーに SSH で入れること
-- GitHub の okakee/ayako-bot（非公開）にアクセスできること
+- GitHub の okakee/ayako-bot を取得できること。公開リポジトリなら HTTPS でクローンできる。非公開のときは、読み取り専用の配置キーか、自分の GitHub ログインが要る
 - Discord Developer Portal と xAI コンソールで、今使っているキーを自分で見られること
 
 > **同じトークンで 2 台動かさない。** 同じ Discord トークンで 2 つ同時に動かすと、両方がオンラインに見えて、返事が二重になる。サーバーで常駐させる前に、もう一方は止めておく。
@@ -17,7 +17,7 @@
 
 1. **Python のバージョンを確かめる。** 3.11 以上が必要。Ubuntu 24.04 ならまず大丈夫。22.04 の python3 は 3.10 のことが多いので、下のコマンドで 3.12 を入れる。
 2. **専用ユーザー ayako を作る。** プロセスはこのユーザーで動かす。コードの場所は `/opt/ayako-bot` にする。
-3. **読み取り専用の配置キーでクローンする。** 公開鍵を GitHub の Deploy keys に登録し、Allow write access は外す。`gh auth login` でもいい。
+3. **コードをクローンする。** 公開リポジトリなら HTTPS。非公開なら、読み取り専用の配置キーを GitHub の Deploy keys に登録し、Allow write access は外す。
 
 まずパッケージと Python の確認だよ。
 
@@ -45,7 +45,13 @@ sudo mkdir -p /opt/ayako-bot
 sudo chown ayako:ayako /opt/ayako-bot
 ```
 
-配置キーはユーザー ayako のホームに作る。外側のシェルが `~` を展開しないよう、鍵のコマンドは ayako のシェルで実行する。
+公開リポジトリなら、この HTTPS のクローンで足りる。あとの `git pull` も同じ origin を使う。先に作った `/opt/ayako-bot` が空でないと clone に失敗することがあるよ。そのときは中身を消してからやり直すか、別の空ディレクトリへ clone してね。
+
+```bash
+sudo -u ayako -H git clone https://github.com/okakee/ayako-bot.git /opt/ayako-bot
+```
+
+非公開リポジトリのときだけ、配置キーをユーザー ayako のホームに作る。外側のシェルが `~` を展開しないよう、鍵のコマンドは ayako のシェルで実行する。
 
 ```bash
 sudo -u ayako -H bash -lc 'mkdir -p ~/.ssh && chmod 700 ~/.ssh'
@@ -75,9 +81,7 @@ sudo -u ayako -H ssh -T github-ayako
 sudo -u ayako -H git clone github-ayako:okakee/ayako-bot.git /opt/ayako-bot
 ```
 
-先に作った `/opt/ayako-bot` が空でないと clone に失敗することがあるよ。そのときは中身を消してからやり直すか、別の空ディレクトリへ clone してね。`gh` を使うなら `sudo apt-get install -y gh` のあと、`sudo -u ayako -H gh auth login` から `sudo -u ayako gh repo clone okakee/ayako-bot /opt/ayako-bot` でもいいよ。
-
-クローンした origin は `github-ayako:okakee/ayako-bot.git` なので、あとの `git pull` もこの配置キーを使う。
+非公開で `gh` を使うなら、`sudo apt-get install -y gh` のあと、`sudo -u ayako -H gh auth login` から `sudo -u ayako gh repo clone okakee/ayako-bot /opt/ayako-bot` でもいいよ。配置キーでクローンした origin は `github-ayako:okakee/ayako-bot.git` なので、あとの `git pull` もその鍵を使う。公開リポジトリを HTTPS でクローンしたときは、`git pull` も HTTPS のまま。
 
 ## 2. 依存関係と設定ファイル
 
@@ -112,6 +116,7 @@ sudo chown ayako:ayako /opt/ayako-bot/.env
 ```text
 DISCORD_TOKEN=
 XAI_API_KEY=
+# 例。自分のサーバーIDに置き換える。
 ALLOWED_GUILD_IDS=123456789012345678
 SYSTEM_PROMPT=
 SYSTEM_PROMPT_FILE=persona.txt
