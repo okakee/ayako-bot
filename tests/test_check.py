@@ -19,6 +19,8 @@ def test_check_command_does_not_print_secrets(tmp_path):
     assert "grok-4.7" in result.stdout
     assert "chat, schedule" in result.stdout
     assert "人格: 内蔵デフォルト" in result.stdout
+    assert "members=off" in result.stdout
+    assert "presence=off" in result.stdout
     assert "あなたは友好的でカジュアルな日本語のアシスタントです。" not in result.stdout
     assert "super-secret-token" not in result.stdout
     assert "super-secret-key" not in result.stdout

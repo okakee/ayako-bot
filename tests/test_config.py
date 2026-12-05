@@ -36,6 +36,10 @@ def test_defaults_are_a_general_japanese_assistant():
     assert settings.memory_max_facts == 30
     assert settings.memory_max_chars == 2000
     assert settings.memory_model == ""
+    assert settings.discord_members_intent is False
+    assert settings.discord_presence_intent is False
+    assert settings.enable_reactions is True
+    assert settings.enable_custom_emoji is True
     assert settings.allowed_guild_ids == frozenset({10, 20})
     assert settings.enable_recruit is False
     assert settings.enable_schedule is False
@@ -101,5 +105,5 @@ def test_readme_documents_the_invite_permissions():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert str(permission_bits(manage_events=False)) in readme
     assert str(permission_bits(manage_events=True)) in readme
-    assert permission_bits(manage_events=False) == 139586554880
-    assert permission_bits(manage_events=True) == 148176489472
+    assert permission_bits(manage_events=False) == 414464724032
+    assert permission_bits(manage_events=True) == 423054658624

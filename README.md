@@ -21,7 +21,8 @@
 3. 左の **Bot** を開く。
 4. **Reset Token**（または **View Token**）でトークンを表示し、コピーする。これが `.env` の `DISCORD_TOKEN` です。チャットや GitHub に貼らないでください。漏れたらすぐ Reset して新しいトークンに差し替えます。
 5. 同じ Bot ページで **Privileged Gateway Intents** の **Message Content Intent** をオンにして、下の **Save Changes** を押す。これをオフのままだと、メンションや返信に反応しません。`/ask` だけは動きます。自分のサーバーだけで使うボットなら、このスイッチをオンにするだけで使えます。
-6. 同じページに **Public Bot** があればオフにしておくと、知らない人のサーバーに入れられません。
+6. **Server Members Intent** と **Presence Intent** は、初期状態ではオフのままにします。`.env` の `DISCORD_MEMBERS_INTENT` と `DISCORD_PRESENCE_INTENT` も初期値は `false` です。ニックネームやロール、今プレイしているゲームを使いたいときだけ、Portal のスイッチと `.env` の両方を `true` にして再起動します。片方だけだと、接続が拒否されて起動しません。
+7. 同じページに **Public Bot** があればオフにしておくと、知らない人のサーバーに入れられません。
 
 ### サーバーに招待する
 
@@ -41,7 +42,10 @@
 | Embed Links（埋め込みリンク） | 募集や日程のカード |
 | Attach Files（ファイルを添付） | 描いた絵を投稿する |
 | Read Message History（メッセージ履歴を読む） | 「さっきの話」や、メンションしていない直前の写真を読む。無いと、その分は見ずに返事する |
-| Send Messages in Threads（スレッドでメッセージを送信） | スレッドの中でも返事する |
+| Send Messages in Threads（スレッドでメッセージを送信） | 公開・非公開スレッドの中で返事する |
+| Add Reactions（リアクションの追加） | お礼など、短い返事の代わりに絵文字を付ける |
+| Use External Emojis（外部の絵文字を使用） | サーバーのカスタム絵文字を本文に使う |
+| Use External Stickers（外部のスタンプを使用） | 外部のスタンプを扱えるようにする |
 | Use Slash Commands（スラッシュコマンドを使う） | `/ask` などを出す |
 
 日程調整で Discord のイベントも作りたいときは、加えて **Manage Events**（イベントを管理）をオンにします。募集と会話だけなら不要です。
@@ -51,14 +55,16 @@
 URL を自分で組み立てる場合は、General Information の **Application ID** を入れます。権限の数字は上の最小セットです。
 
 ```
-https://discord.com/api/oauth2/authorize?client_id=アプリケーションID&permissions=139586554880&scope=bot%20applications.commands
+https://discord.com/api/oauth2/authorize?client_id=アプリケーションID&permissions=414464724032&scope=bot%20applications.commands
 ```
 
-イベント作成も付ける場合は `permissions=148176489472` にします。
+イベント作成も付ける場合は `permissions=423054658624` にします。
 
 ```
-https://discord.com/api/oauth2/authorize?client_id=アプリケーションID&permissions=148176489472&scope=bot%20applications.commands
+https://discord.com/api/oauth2/authorize?client_id=アプリケーションID&permissions=423054658624&scope=bot%20applications.commands
 ```
+
+すでにサーバーに入っているボットは、招待をやり直さなくても権限を足せます。サーバー設定の **ロール** でボットのロールを開き、上の表の権限をオンにして保存します。非公開スレッドでは、そのスレッドにボットを追加しないと履歴も返事も届きません。リアクションやスレッド送信の権限が無いときは、文章の返事に戻します。
 
 ### サーバー ID をコピーする
 
@@ -171,6 +177,8 @@ MEMORY_MAX_CHARS=2000
 | 操作 | 何が起きるか |
 | --- | --- |
 | `@ボット 今日の夜ご飯` | 直前の会話を少し添えて Grok に聞き、返事する。候補からボットの管理ロールを選んでも同じ |
+| `@ボット ありがとう` | 文章は返さず、ハートのリアクションだけ付ける。質問が混ざっているときは文章で答える |
+| スレッド内でメンション | そのスレッドの履歴を読んで、同じスレッドに返事する |
 | ボットのメッセージに返信 | メンションと同じく会話の続きとして扱う |
 | `/ask` または `/chat` | 質問をスラッシュコマンドで送る。中身は同じ |
 | `/reset` | 自分の直近の会話を消す。管理者は「チャンネル全体」も選べる。長期の記憶は残る |
@@ -306,8 +314,8 @@ Always Free の Ampere（ARM）Ubuntu インスタンスがよく使われます
 | `設定エラー: DISCORD_TOKEN が空です` | `.env` が起動したフォルダにあるか。`python -m bot` はそのフォルダで実行する |
 | `設定エラー: ALLOWED_GUILD_IDS` | サーバー ID が数字だけか。カンマの前後の空白は無視される |
 | ログインできない | トークンを Reset して `.env` を更新。前後に空白や引用符が残っていないか |
-| `Message Content Intent がオフです` と出て落ちる | Developer Portal の Bot で Message Content Intent をオンにして保存し、再起動 |
-| `/ask` は出るがメンションに反応しない | 上と同じ Intent。スラッシュコマンドは Intent が無くても動く |
+| `特権インテントが拒否されました` と出て終了する | Developer Portal の Bot で、ログに出た Intent をオンにして保存する。Members と Presence を使わないなら `.env` の `DISCORD_MEMBERS_INTENT` と `DISCORD_PRESENCE_INTENT` を `false` に戻す |
+| `/ask` は出るがメンションに反応しない | Message Content Intent がオフ。スラッシュコマンドは Intent が無くても動く |
 | スラッシュコマンドが無い | ログに「コマンドを同期しました」があるか。招待 URL に `applications.commands` があるか。サーバー ID が許可リストと一致しているか。Discord を開き直す |
 | 許可リストのサーバーに参加していません | 招待 URL を開き、そのサーバーにボットを入れる |
 | 知らないサーバーに入った | 許可リストに無ければ、起動時と参加時に自分から抜けます |

@@ -85,6 +85,10 @@ class Settings:
     db_path: str
     log_level: str
     gateway_watchdog_seconds: float
+    discord_members_intent: bool
+    discord_presence_intent: bool
+    enable_reactions: bool
+    enable_custom_emoji: bool
 
     def zone(self) -> ZoneInfo:
         return ZoneInfo(self.timezone)
@@ -154,6 +158,10 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         gateway_watchdog_seconds=_float(
             env, "GATEWAY_WATCHDOG_SECONDS", 120.0, minimum=30.0, maximum=600.0
         ),
+        discord_members_intent=_bool(env, "DISCORD_MEMBERS_INTENT", False),
+        discord_presence_intent=_bool(env, "DISCORD_PRESENCE_INTENT", False),
+        enable_reactions=_bool(env, "ENABLE_REACTIONS", True),
+        enable_custom_emoji=_bool(env, "ENABLE_CUSTOM_EMOJI", True),
     )
 
 

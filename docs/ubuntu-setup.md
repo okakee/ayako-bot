@@ -130,6 +130,10 @@ CONTEXT_CHARS=4000
 MEMORY_ENABLED=true
 MEMORY_MAX_FACTS=30
 MEMORY_MAX_CHARS=2000
+DISCORD_MEMBERS_INTENT=false
+DISCORD_PRESENCE_INTENT=false
+ENABLE_REACTIONS=true
+ENABLE_CUSTOM_EMOJI=true
 ENABLE_WEB_SEARCH=true
 ENABLE_X_SEARCH=true
 XAI_MAX_TOOL_CALLS=5
@@ -155,6 +159,10 @@ sudo chown ayako:ayako /opt/ayako-bot/persona.txt
 描いた絵を投稿するには、ボットのロールに **Attach Files**（ファイルを添付）が要る。招待時に付けていなければ、サーバー設定のロールでオンにする。
 
 「さっきの話」や、メンションしていない直前の写真を読むには **Read Message History**（メッセージ履歴を読む）が要る。権限が無いときは、その分は見ずに返事する。
+
+ニックネームやロール、今のゲームを使うときは、Developer Portal の Bot で **Server Members Intent** と **Presence Intent** をオンにし、`.env` の `DISCORD_MEMBERS_INTENT` と `DISCORD_PRESENCE_INTENT` も `true` にする。初期値は両方 `false` なので、Portal を触らなくても接続できる。`特権インテントが拒否されました` と出たら、ログに書いたスイッチをオンにするか、`.env` を `false` に戻す。`vim` では `i` で編集して、Esc のあと `:wq` で保存して終了する。
+
+リアクション、カスタム絵文字、スレッド内の返事には、ボットのロールへ **Add Reactions**、**Use External Emojis**、**Use External Stickers**、**Send Messages in Threads** を足す。すでに参加しているサーバーなら、サーバー設定のロールでオンにする。招待をやり直すときの権限の数字は `414464724032`、イベント作成も付けるときは `423054658624` です。権限が無いときは文章で返事する。非公開スレッドは、そのスレッドにボットを追加する。
 
 ```bash
 cd /opt/ayako-bot

@@ -36,7 +36,16 @@ from bot.memory import (
     schedule_background,
 )
 from bot.helptext import help_text
-from bot.messaging import SILENT_MENTIONS, deliver_channel, deliver_interaction
+from bot.messaging import SILENT_MENTIONS, add_reaction, deliver_channel, deliver_interaction
+from bot.social import (
+    channel_for_history,
+    is_thread_channel,
+    message_sticker_note,
+    reaction_fallback,
+    reaction_for,
+    social_background,
+    thread_is_private,
+)
 from bot.ratelimit import rate_limit_message
 from bot.text import clip_units
 from bot.vision import (
@@ -136,6 +145,22 @@ class ChatCog(commands.Cog):
             reply_text = await self._memory_command(message.guild.id, message.author.id, command)
             await deliver_channel(message.channel, reply_text, reply_to=message, allowed_mentions=SILENT_MENTIONS)
             return
+        sticker_note = message_sticker_note(getattr(message, "stickers", None))
+        if not text and sticker_note:
+            text = sticker_note
+        own_visual = bool(getattr(message, "attachments", None)) or bool(getattr(message, "embeds", None))
+        plan = reaction_for(text) if self.bot.settings.enable_reactions else None
+        if plan is not None and plan.only and not own_visual and not sticker_note:
+            if await add_reaction(message, plan.emoji):
+                log.info("reaction: %s only", plan.emoji)
+                return
+            await deliver_channel(
+                message.channel,
+                reaction_fallback(plan.emoji),
+                reply_to=message,
+                allowed_mentions=SILENT_MENTIONS,
+            )
+            return
         replied = await self._resolve_reference(message)
         images = await self._images_from_message(message, text, replied)
         if not text and images.accepted == 0:
@@ -158,6 +183,7 @@ class ChatCog(commands.Cog):
                     images=images,
                     reply_message=replied,
                     guild_id=message.guild.id if message.guild is not None else None,
+                    social_context=self._social_context(message.author, message.guild, message.channel, message),
                     on_search=self._search_hook(send_ack, text or str(message.id)),
                     on_image=self._image_hook(send_ack, text or str(message.id)),
                 )
@@ -171,6 +197,7 @@ class ChatCog(commands.Cog):
                 await deliver_channel(message.channel, _GENERIC_ERROR, reply_to=message, allowed_mentions=SILENT_MENTIONS)
                 return
             await self._send_reply(message.channel, reply, reply_to=message)
+            await self._react_alongside(message, text, images.accepted or own_visual)
 
     @app_commands.command(name="ask", description="AIに質問します")
     @app_commands.guild_only()
@@ -299,6 +326,9 @@ class ChatCog(commands.Cog):
                     skip_message_id=None,
                     images=images,
                     guild_id=interaction.guild_id,
+                    social_context=self._social_context(
+                        interaction.user, interaction.guild, channel, None
+                    ),
                     on_search=self._search_hook(send_ack, question or str(interaction.user.id)),
                     on_image=self._image_hook(send_ack, question or str(interaction.user.id)),
                 )
@@ -364,6 +394,7 @@ class ChatCog(commands.Cog):
         images: ImageBatch | None = None,
         reply_message=None,
         guild_id: int | None = None,
+        social_context: str = "",
         on_search=None,
         on_image=None,
     ) -> ChatReply:
@@ -374,7 +405,7 @@ class ChatCog(commands.Cog):
             max_messages=settings.max_context_messages,
             max_chars=settings.max_context_chars,
         )
-        recent = await self._recent(channel, skip_message_id, history, reply_message)
+        recent = await self._recent(channel_for_history(channel), skip_message_id, history, reply_message)
         batch = images or ImageBatch([], 0, 0, 0, False)
         log.info(
             "vision: %s images (source=%s)",
@@ -395,6 +426,7 @@ class ChatCog(commands.Cog):
             images=batch.data_urls or None,
             allow_image_tool=draw_request,
             user_memory=format_memory_background(remembered),
+            social_context=social_context,
         )
         reply = await self.bot.ai.respond(
             messages,
@@ -422,6 +454,36 @@ class ChatCog(commands.Cog):
             recent=recent,
         )
         return ChatReply(text=visible, image=reply.image, filename=reply.filename, searched=reply.searched)
+
+    def _social_context(self, author, guild, channel, message) -> str:
+        settings = self.bot.settings
+        stickers = getattr(message, "stickers", None) if message is not None else None
+        if is_thread_channel(channel):
+            parent = getattr(channel, "parent", None)
+            log.info(
+                "thread: id=%s parent=%s private=%s",
+                getattr(channel, "id", "?"),
+                getattr(parent, "id", "?"),
+                thread_is_private(channel),
+            )
+        return social_background(
+            members_enabled=settings.discord_members_intent,
+            presence_enabled=settings.discord_presence_intent,
+            emoji_enabled=settings.enable_custom_emoji,
+            author=author,
+            guild=guild,
+            channel=channel,
+            stickers=stickers,
+        )
+
+    async def _react_alongside(self, message, text: str, image_count: int) -> None:
+        if not self.bot.settings.enable_reactions or image_count:
+            return
+        plan = reaction_for(text)
+        if plan is None or plan.only:
+            return
+        if await add_reaction(message, plan.emoji):
+            log.info("reaction: %s with-text", plan.emoji)
 
     async def _speaker_memories(self, guild_id: int | None, user_id: int) -> list[str]:
         settings = self.bot.settings
@@ -672,6 +734,7 @@ class ChatCog(commands.Cog):
         return (message.id, getattr(message.author, "display_name", "") or "ユーザー", content)
 
     async def _iter_channel(self, channel, skip_message_id: int | None):
+        channel = channel_for_history(channel)
         settings = self.bot.settings
         limit = settings.recent_channel_messages
         if limit <= 0 or channel is None or not hasattr(channel, "history"):

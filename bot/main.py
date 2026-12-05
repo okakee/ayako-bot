@@ -6,6 +6,7 @@ import sys
 from dotenv import load_dotenv
 
 from bot.config import ConfigError, Settings, load_settings, persona_status_line
+from bot.social import intent_log_line
 from bot.db import Database
 from bot.modules import enabled_cogs
 
@@ -33,6 +34,14 @@ def run_check(settings: Settings) -> int:
     print(f"モデル: {settings.xai_model}")
     print(f"許可サーバー: {ids}")
     print(f"有効なモジュール: {names}")
+    print(
+        intent_log_line(
+            members=settings.discord_members_intent,
+            presences=settings.discord_presence_intent,
+            reactions=settings.enable_reactions,
+            custom_emoji=settings.enable_custom_emoji,
+        )
+    )
     return 0
 
 

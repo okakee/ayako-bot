@@ -52,9 +52,24 @@ async def deliver_channel(
             else:
                 await channel.send(chunk, **call)
             sent += 1
+    except discord.Forbidden:
+        log.warning("メッセージを送れません。Send Messages、スレッドなら Send Messages in Threads が必要です")
+        return sent > 0
     except discord.HTTPException:
         log.exception("Discordへの送信に失敗しました")
         return sent > 0
+    return True
+
+
+async def add_reaction(message, emoji: str) -> bool:
+    try:
+        await message.add_reaction(emoji)
+    except discord.Forbidden:
+        log.warning("リアクションを付けられません。Add Reactions が必要です")
+        return False
+    except discord.HTTPException:
+        log.warning("リアクションに失敗しました")
+        return False
     return True
 
 

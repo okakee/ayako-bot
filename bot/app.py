@@ -15,6 +15,7 @@ from bot.config import Settings, guild_allowed, persona_status_line
 from bot.db import AsyncDatabase, Database
 from bot.guards import rejection_message
 from bot.ratelimit import SlidingWindowLimiter
+from bot.social import configure_intents, intent_log_line, privileged_intent_message
 from bot.watchdog import ConnectionWatchdog
 
 log = logging.getLogger(__name__)
@@ -42,7 +43,11 @@ class AssistantTree(app_commands.CommandTree):
 class AssistantBot(commands.Bot):
     def __init__(self, settings: Settings, db: AsyncDatabase, ai: GrokClient, limiter: SlidingWindowLimiter):
         intents = discord.Intents.default()
-        intents.message_content = True
+        configure_intents(
+            intents,
+            members=settings.discord_members_intent,
+            presences=settings.discord_presence_intent,
+        )
         super().__init__(
             command_prefix="!",
             intents=intents,
@@ -229,6 +234,15 @@ def run_bot(settings: Settings) -> int:
         settings.xai_max_tool_calls,
         settings.xai_image_model if settings.enable_image_gen else "off",
     )
+    log.info(
+        "%s",
+        intent_log_line(
+            members=settings.discord_members_intent,
+            presences=settings.discord_presence_intent,
+            reactions=settings.enable_reactions,
+            custom_emoji=settings.enable_custom_emoji,
+        ),
+    )
     bot.start_watchdog()
     try:
         bot.run(settings.discord_token, log_handler=None)
@@ -237,10 +251,12 @@ def run_bot(settings: Settings) -> int:
         print("Discordにログインできませんでした。DISCORD_TOKEN を確認してください。")
         return 1
     except discord.PrivilegedIntentsRequired:
-        log.error("Message Content Intent が必要です")
-        print(
-            "Message Content Intent がオフです。Developer Portal の Bot ページでオンにして、もう一度起動してください。"
+        message = privileged_intent_message(
+            members=settings.discord_members_intent,
+            presences=settings.discord_presence_intent,
         )
+        log.error("%s", message)
+        print(message)
         return 1
     finally:
         if bot._watchdog is not None:
