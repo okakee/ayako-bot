@@ -150,7 +150,7 @@ sudo -u ayako vim /opt/ayako-bot/persona.txt
 sudo chown ayako:ayako /opt/ayako-bot/persona.txt
 ```
 
-長期の記憶は、起動時に `memories` 表が無ければ作ります。`.env` に足さなくても、`MEMORY_ENABLED` の初期値はオンです。`MEMORY_MODEL` を空のままにすると、会話と同じ `XAI_MODEL` を低い推論で使います。パスワードや電話番号のようなものは保存しません。`何を覚えてる？`、`〇〇は忘れて`、`全部忘れて` で本人が確認・削除できます。`/reset` は直近の会話だけで、長期の記憶は残ります。
+長期の記憶は、起動時に `memories` 表が無ければ作ります。`.env` に足さなくても、`MEMORY_ENABLED` の初期値はオンです。`MEMORY_MODEL` を空のままにすると、会話と同じ `XAI_MODEL` を低い推論で使います。パスワードや電話番号のようなものは保存しません。`何を覚えてる？`、`〇〇は忘れて`、`全部忘れて` で本人が確認・削除できます。`!reset` は直近の会話だけで、長期の記憶は残ります。操作はメンションのあとの `!ask`、`!chat`、`!reset`、`!help`、`!image`、`!update` です。`!update` で `CHANGELOG.md` の新しい項目を見られます。
 
 ## 3. 動作確認して常駐させる
 

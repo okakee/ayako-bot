@@ -16,12 +16,10 @@ def _command_names(cog_cls) -> set[str]:
     return {command.name for command in cog_cls.__cog_app_commands__}
 
 
-def test_slash_command_names_are_japanese_where_it_matters():
-    assert _command_names(ChatCog) == {"ask", "chat", "reset", "ヘルプ", "画像"}
+def test_chat_has_no_slash_commands():
+    assert _command_names(ChatCog) == set()
     assert _command_names(RecruitCog) == {"募集"}
     assert _command_names(ScheduleCog) == {"日程調整", "日程集計", "日程確定"}
-    ask = next(command for command in ChatCog.__cog_app_commands__ if command.name == "ask")
-    assert any(parameter.name == "質問" for parameter in ask.parameters)
 
 
 def test_persistent_button_ids():

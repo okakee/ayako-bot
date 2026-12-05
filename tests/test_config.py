@@ -86,8 +86,12 @@ def test_invalid_values_are_explained_in_japanese():
 
 def test_help_mentions_optional_modules_only_when_enabled():
     plain = help_text(enable_recruit=False, enable_schedule=False)
-    assert "/ask" in plain
-    assert "/reset" in plain
+    assert "!ask" in plain
+    assert "!reset" in plain
+    assert "!help" in plain
+    assert "!update" in plain
+    assert "/ask" not in plain
+    assert "!ヘルプ" not in plain
     assert "募集" not in plain
     full = help_text(enable_recruit=True, enable_schedule=True)
     assert "/募集" in full

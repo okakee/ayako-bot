@@ -148,9 +148,12 @@ class AssistantBot(commands.Bot):
             self.tree.copy_global_to(guild=guild)
         self.tree.clear_commands(guild=None)
         try:
-            await self.tree.sync()
+            synced_global = await self.tree.sync()
         except discord.HTTPException as exc:
-            log.warning("グローバルコマンドの削除に失敗しました: %s", getattr(exc, "status", exc))
+            log.warning("グローバルコマンドの同期に失敗しました: %s", getattr(exc, "status", exc))
+        else:
+            names = ", ".join(sorted(command.name for command in synced_global))
+            log.info("グローバルのスラッシュコマンドを同期しました: %s", names or "（なし）")
         for guild in guilds:
             try:
                 synced = await self.tree.sync(guild=guild)
@@ -163,7 +166,7 @@ class AssistantBot(commands.Bot):
                 log.error("サーバー %s のコマンド同期に失敗しました: %s", guild.id, getattr(exc, "status", exc))
             else:
                 names = ", ".join(sorted(command.name for command in synced))
-                log.info("サーバー %s にコマンドを同期しました: %s", guild.id, names or "（なし）")
+                log.info("サーバー %s のスラッシュコマンドを同期しました: %s", guild.id, names or "（なし）")
 
     async def _reminder_loop(self) -> None:
         await self.wait_until_ready()

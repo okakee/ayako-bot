@@ -343,8 +343,8 @@ def test_capabilities_question_does_not_draw_after_a_previous_image():
     assert notes == []
     assert reply.image is None
     assert reply.text == "メンションで話せるよ。"
-    assert all(tool.get("name") != "generate_image" for tool in captured["tools"])
-    assert "generate_image" not in captured["instructions"]
+    assert all(tool.get("name") != "generate_image" for tool in captured.get("tools") or [])
+    assert "generate_image" not in captured.get("instructions", "")
 
 
 def test_praise_after_a_drawing_does_not_draw_again():

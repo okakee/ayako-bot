@@ -23,7 +23,11 @@ async def reject_if_not_allowed(interaction: discord.Interaction) -> bool:
 
 
 def can_manage(interaction: discord.Interaction) -> bool:
-    permissions = getattr(interaction.user, "guild_permissions", None)
+    return can_manage_member(interaction.user)
+
+
+def can_manage_member(member) -> bool:
+    permissions = getattr(member, "guild_permissions", None)
     if permissions is None:
         return False
     return bool(permissions.manage_messages or permissions.administrator)

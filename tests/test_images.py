@@ -221,29 +221,6 @@ class _Channel:
         return _Typing()
 
 
-class _Response:
-    def __init__(self):
-        self._done = False
-        self.sent = []
-
-    def is_done(self):
-        return self._done
-
-    async def defer(self):
-        self._done = True
-
-    async def send_message(self, content=None, **kwargs):
-        self.sent.append((content, kwargs))
-
-
-class _Followup:
-    def __init__(self):
-        self.sent = []
-
-    async def send(self, content=None, **kwargs):
-        self.sent.append((content, kwargs))
-
-
 def test_image_command_posts_a_file():
     settings = _settings()
     png = _png()
@@ -265,20 +242,24 @@ def test_image_command_posts_a_file():
         def check(self, _user_id, _channel_id):
             return SimpleNamespace(allowed=True)
 
+    class _Message:
+        def __init__(self):
+            self.sent = []
+            self.channel = _Channel()
+            self.author = SimpleNamespace(id=9, display_name="花")
+            self.id = 8
+            self.guild = SimpleNamespace(id=1)
+            self.attachments = []
+
+        async def reply(self, content=None, **kwargs):
+            self.sent.append((content, kwargs))
+
     bot = SimpleNamespace(settings=settings, ai=_AI(), db=_DB(), limiter=_Limiter())
-    interaction = SimpleNamespace(
-        client=bot,
-        user=SimpleNamespace(id=9, display_name="花"),
-        channel=_Channel(),
-        channel_id=3,
-        guild_id=1,
-        response=_Response(),
-        followup=_Followup(),
-    )
+    message = _Message()
     cog = ChatCog(bot)
-    asyncio.run(cog.draw._callback(cog, interaction, "白い猫"))
-    assert interaction.followup.sent
-    content, kwargs = interaction.followup.sent[0]
+    asyncio.run(cog._run_image(message, "白い猫"))
+    assert message.sent
+    content, kwargs = message.sent[0]
     assert content == "描いたよ。"
     assert kwargs["file"].filename == "ayako.png"
     assert bot.db.saved[2:] == ("白い猫", "描いたよ。")

@@ -12,6 +12,7 @@ from datetime import datetime
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
+from bot.changelog import asks_about_capabilities
 from bot.config import DEFAULT_IMAGE_ACKS, DEFAULT_SEARCH_ACKS, Settings
 from bot.quota import DailyCap
 from bot.vision import fetch_https_image, filename_for_bytes
@@ -147,6 +148,12 @@ def is_look_promise(text: str) -> bool:
         "写っているものを確認しますね",
     )
     return any(body.endswith(ending) for ending in endings)
+
+
+def skip_web_search(text: str, messages: list[dict]) -> bool:
+    if asks_about_capabilities(text):
+        return True
+    return suppress_search_for_image(text, messages)
 
 
 def suppress_search_for_image(text: str, messages: list[dict]) -> bool:
@@ -880,7 +887,7 @@ class GrokClient:
 
         user_text = current_utterance(user_text or "")
         draw_request = self._settings.enable_image_gen and explicit_draw_request(user_text)
-        include_search = not suppress_search_for_image(user_text, messages)
+        include_search = not skip_web_search(user_text, messages)
         kwargs = self._request_kwargs(messages, include_image=draw_request, include_search=include_search)
         kwargs["stream"] = True
         log.info("Responses tools: %s", tool_log_names(kwargs.get("tools") or []))

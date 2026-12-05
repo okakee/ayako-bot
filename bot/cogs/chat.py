@@ -1,4 +1,4 @@
-"""General AI chat: mentions, replies, /ask, /chat, /画像, and /reset."""
+"""General AI chat: mentions, replies, and ! commands."""
 
 import asyncio
 import io
@@ -7,7 +7,6 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import discord
-from discord import app_commands
 from discord.ext import commands
 
 from bot.ai import AIError, ChatReply, explicit_draw_request, image_ack, search_ack
@@ -21,7 +20,8 @@ from bot.context import (
     strip_bot_mention,
     trim_history,
 )
-from bot.guards import can_manage, reject_if_not_allowed
+from bot.changelog import feature_context, load_changelog, render_update
+from bot.guards import can_manage_member
 from bot.memory import (
     cap_memory_facts,
     extraction_prompt,
@@ -36,7 +36,7 @@ from bot.memory import (
     schedule_background,
 )
 from bot.helptext import help_text
-from bot.messaging import SILENT_MENTIONS, add_reaction, deliver_channel, deliver_interaction
+from bot.messaging import SILENT_MENTIONS, add_reaction, deliver_channel
 from bot.social import (
     channel_for_history,
     is_thread_channel,
@@ -48,6 +48,7 @@ from bot.social import (
 )
 from bot.ratelimit import rate_limit_message
 from bot.text import clip_units
+from bot.textcmd import UNKNOWN_COMMAND, parse_text_command, reset_scope, update_count
 from bot.vision import (
     MAX_IMAGE_BYTES,
     MAX_IMAGES,
@@ -140,6 +141,10 @@ class ChatCog(commands.Cog):
             bot_id,
             managed_role_ids_from_message(message, bot_id),
         )
+        parsed = parse_text_command(text)
+        if parsed is not None:
+            await self._run_text_command(message, parsed)
+            return
         command = parse_memory_command(text) if self.bot.settings.memory_enabled else None
         if command is not None and message.guild is not None:
             reply_text = await self._memory_command(message.guild.id, message.author.id, command)
@@ -199,189 +204,134 @@ class ChatCog(commands.Cog):
             await self._send_reply(message.channel, reply, reply_to=message)
             await self._react_alongside(message, text, images.accepted or own_visual)
 
-    @app_commands.command(name="ask", description="AIに質問します")
-    @app_commands.guild_only()
-    @app_commands.describe(質問="聞きたいこと", 画像="見てほしい画像")
-    async def ask(
-        self,
-        interaction: discord.Interaction,
-        質問: str,
-        画像: discord.Attachment | None = None,
-    ) -> None:
-        await self._handle_ask(interaction, 質問, attachment=画像)
+    async def _reply(self, message: discord.Message, text: str, *, file: discord.File | None = None) -> None:
+        await deliver_channel(message.channel, text, reply_to=message, allowed_mentions=SILENT_MENTIONS, file=file)
 
-    @app_commands.command(name="chat", description="AIと会話します（/ask と同じ）")
-    @app_commands.guild_only()
-    @app_commands.describe(質問="聞きたいこと", 画像="見てほしい画像")
-    async def chat(
-        self,
-        interaction: discord.Interaction,
-        質問: str,
-        画像: discord.Attachment | None = None,
-    ) -> None:
-        await self._handle_ask(interaction, 質問, attachment=画像)
-
-    @app_commands.command(name="画像", description="絵を1枚描きます")
-    @app_commands.guild_only()
-    @app_commands.describe(プロンプト="描いてほしい絵")
-    async def draw(self, interaction: discord.Interaction, プロンプト: str) -> None:
-        await self._handle_draw(interaction, プロンプト)
-
-    @app_commands.command(name="reset", description="このチャンネルの会話メモリを消します")
-    @app_commands.guild_only()
-    @app_commands.describe(範囲="消す範囲。省略すると自分だけ消します")
-    @app_commands.choices(
-        範囲=[
-            app_commands.Choice(name="自分だけ", value="mine"),
-            app_commands.Choice(name="チャンネル全体", value="channel"),
-        ]
-    )
-    async def reset(self, interaction: discord.Interaction, 範囲: str | None = None) -> None:
-        if await reject_if_not_allowed(interaction):
-            return
-        channel_id = interaction.channel_id
-        if channel_id is None:
-            await interaction.response.send_message("この場所では使えません。", ephemeral=True)
-            return
-        if 範囲 == "channel":
-            if not can_manage(interaction):
-                await interaction.response.send_message(
-                    "チャンネル全体のメモリを消せるのは、メッセージを管理できる人だけです。",
-                    ephemeral=True,
-                )
-                return
-            count = await self.bot.db.clear_channel(channel_id)
-            await interaction.response.send_message(
-                f"このチャンネルの会話メモリを消しました（{count}件）。",
-                ephemeral=True,
+    async def _run_text_command(self, message: discord.Message, command) -> None:
+        if command.name == "help":
+            settings = self.bot.settings
+            await self._reply(
+                message,
+                help_text(
+                    enable_recruit=settings.enable_recruit,
+                    enable_schedule=settings.enable_schedule,
+                    enable_image_gen=settings.enable_image_gen,
+                ),
             )
             return
-        count = await self.bot.db.clear_user(channel_id, interaction.user.id)
-        await interaction.response.send_message(f"あなたの会話メモリを消しました（{count}件）。", ephemeral=True)
-
-    @app_commands.command(name="ヘルプ", description="このボットの使い方を表示します")
-    @app_commands.guild_only()
-    async def help_command(self, interaction: discord.Interaction) -> None:
-        if await reject_if_not_allowed(interaction):
-            return
-        settings = self.bot.settings
-        text = help_text(
-            enable_recruit=settings.enable_recruit,
-            enable_schedule=settings.enable_schedule,
-            enable_image_gen=settings.enable_image_gen,
-        )
-        await interaction.response.send_message(text, ephemeral=True)
-
-    async def _handle_ask(
-        self,
-        interaction: discord.Interaction,
-        question: str,
-        *,
-        attachment: discord.Attachment | None = None,
-    ) -> None:
-        if await reject_if_not_allowed(interaction):
-            return
-        question = question.strip()
-        if (
-            question
-            and attachment is None
-            and self.bot.settings.memory_enabled
-            and interaction.guild_id is not None
-        ):
-            command = parse_memory_command(question)
-            if command is not None:
-                reply_text = await self._memory_command(interaction.guild_id, interaction.user.id, command)
-                await interaction.response.send_message(reply_text, ephemeral=True)
+        if command.name == "update":
+            count = update_count(command.args)
+            if count is None:
+                await self._reply(message, "件数は 1 から 10 で指定してください。例: !update 3")
                 return
-        if not question and attachment is None:
-            await interaction.response.send_message("質問を書いてください。", ephemeral=True)
+            await self._reply(message, render_update(load_changelog(), count))
+            return
+        if command.name == "reset":
+            await self._run_reset(message, command.args)
+            return
+        if command.name == "image":
+            await self._run_image(message, command.args)
+            return
+        if command.name in {"ask", "chat"}:
+            await self._run_ask(message, command.args)
+            return
+        await self._reply(message, UNKNOWN_COMMAND)
+
+    async def _run_reset(self, message: discord.Message, args: str) -> None:
+        scope = reset_scope(args)
+        if scope is None:
+            await self._reply(message, "範囲は !reset か !reset channel です。")
+            return
+        channel_id = message.channel.id
+        if scope == "channel":
+            if not can_manage_member(message.author):
+                await self._reply(message, "チャンネル全体のメモリを消せるのは、メッセージを管理できる人だけです。")
+                return
+            count = await self.bot.db.clear_channel(channel_id)
+            await self._reply(message, f"このチャンネルの会話メモリを消しました（{count}件）。")
+            return
+        count = await self.bot.db.clear_user(channel_id, message.author.id)
+        await self._reply(message, f"あなたの会話メモリを消しました（{count}件）。")
+
+    async def _run_ask(self, message: discord.Message, question: str) -> None:
+        question = question.strip()
+        guild_id = message.guild.id if message.guild is not None else None
+        if question and not message.attachments and self.bot.settings.memory_enabled and guild_id is not None:
+            remembered = parse_memory_command(question)
+            if remembered is not None:
+                await self._reply(message, await self._memory_command(guild_id, message.author.id, remembered))
+                return
+        if not question and not message.attachments:
+            await self._reply(message, "質問を書いてください。例: !ask 今日の天気")
             return
         if len(question) > 4000:
-            await interaction.response.send_message("質問は4000文字以内にしてください。", ephemeral=True)
+            await self._reply(message, "質問は4000文字以内にしてください。")
             return
-        channel = interaction.channel
-        if channel is None or interaction.channel_id is None:
-            await interaction.response.send_message("この場所では使えません。", ephemeral=True)
-            return
-        decision = self.bot.limiter.check(interaction.user.id, interaction.channel_id)
-        if not decision.allowed:
-            await interaction.response.send_message(rate_limit_message(decision), ephemeral=True)
-            return
-        await interaction.response.defer()
+        channel = message.channel
         try:
             async with channel.typing():
-                images = await self._images_from_attachments([attachment] if attachment is not None else [])
+                replied = await self._resolve_reference(message)
+                images = await self._images_from_message(message, question, replied)
                 if not question and images.accepted == 0:
-                    await interaction.followup.send(_IMAGE_UNREADABLE if images.unreadable else "質問を書いてください。")
+                    await self._reply(message, _IMAGE_UNREADABLE if images.unreadable else "質問を書いてください。例: !ask 今日の天気")
                     return
 
                 async def send_ack(ack: str) -> None:
-                    await interaction.followup.send(ack, allowed_mentions=SILENT_MENTIONS)
+                    await self._reply(message, ack)
 
                 reply = await self._compose(
                     channel=channel,
-                    user_id=interaction.user.id,
-                    author_name=interaction.user.display_name,
+                    user_id=message.author.id,
+                    author_name=message.author.display_name,
                     text=question,
-                    skip_message_id=None,
+                    skip_message_id=message.id,
                     images=images,
-                    guild_id=interaction.guild_id,
-                    social_context=self._social_context(
-                        interaction.user, interaction.guild, channel, None
-                    ),
-                    on_search=self._search_hook(send_ack, question or str(interaction.user.id)),
-                    on_image=self._image_hook(send_ack, question or str(interaction.user.id)),
+                    reply_message=replied,
+                    guild_id=guild_id,
+                    social_context=self._social_context(message.author, message.guild, channel, message),
+                    on_search=self._search_hook(send_ack, question or str(message.id)),
+                    on_image=self._image_hook(send_ack, question or str(message.id)),
                 )
         except AIError as exc:
-            await interaction.followup.send(exc.user_message)
+            await self._reply(message, exc.user_message)
             return
         except Exception:
             log.exception("会話の応答に失敗しました")
-            await interaction.followup.send(_GENERIC_ERROR)
+            await self._reply(message, _GENERIC_ERROR)
             return
-        await self._send_interaction(interaction, reply)
+        await self._send_reply(message.channel, reply, reply_to=message)
 
-    async def _handle_draw(self, interaction: discord.Interaction, prompt: str) -> None:
-        if await reject_if_not_allowed(interaction):
-            return
+    async def _run_image(self, message: discord.Message, prompt: str) -> None:
         prompt = prompt.strip()
         if not self.bot.settings.enable_image_gen:
-            await interaction.response.send_message(_IMAGE_OFF, ephemeral=True)
+            await self._reply(message, _IMAGE_OFF)
             return
         if not prompt:
-            await interaction.response.send_message("何を描くか書いてね。", ephemeral=True)
+            await self._reply(message, "何を描くか書いてください。例: !image 夜の札幌")
             return
         if len(prompt) > 1000:
-            await interaction.response.send_message("プロンプトは1000文字以内にしてね。", ephemeral=True)
+            await self._reply(message, "プロンプトは1000文字以内にしてください。")
             return
-        channel = interaction.channel
-        if channel is None or interaction.channel_id is None:
-            await interaction.response.send_message("この場所では使えません。", ephemeral=True)
-            return
-        decision = self.bot.limiter.check(interaction.user.id, interaction.channel_id)
-        if not decision.allowed:
-            await interaction.response.send_message(rate_limit_message(decision), ephemeral=True)
-            return
-        await interaction.response.defer()
+        channel = message.channel
         try:
             async with channel.typing():
-                data, filename = await self.bot.ai.generate_image(prompt, user_id=interaction.user.id)
+                data, filename = await self.bot.ai.generate_image(prompt, user_id=message.author.id)
                 await self.bot.db.add_exchange(
-                    interaction.channel_id,
-                    interaction.user.id,
-                    interaction.user.display_name,
+                    channel.id,
+                    message.author.id,
+                    message.author.display_name,
                     prompt,
                     _DRAW_LINE,
                 )
         except AIError as exc:
-            await interaction.followup.send(exc.user_message)
+            await self._reply(message, exc.user_message)
             return
         except Exception:
             log.exception("画像の生成に失敗しました")
-            await interaction.followup.send(_GENERIC_ERROR)
+            await self._reply(message, _GENERIC_ERROR)
             return
         file = discord.File(io.BytesIO(data), filename=filename)
-        await deliver_interaction(interaction, _DRAW_LINE, allowed_mentions=SILENT_MENTIONS, file=file)
+        await self._reply(message, _DRAW_LINE, file=file)
 
     async def _compose(
         self,
@@ -416,6 +366,14 @@ class ChatCog(commands.Cog):
         if batch.truncated:
             model_text = f"{model_text}\n（画像は{MAX_IMAGES}枚まで見た）".strip()
         draw_request = settings.enable_image_gen and explicit_draw_request(text)
+        guide = feature_context(
+            text,
+            enable_image_gen=settings.enable_image_gen,
+            enable_recruit=settings.enable_recruit,
+            enable_schedule=settings.enable_schedule,
+        )
+        if guide:
+            social_context = f"{social_context}\n\n{guide}".strip()
         remembered = await self._speaker_memories(guild_id, user_id)
         messages = build_api_messages(
             system_prompt=settings.system_prompt,
@@ -698,14 +656,6 @@ class ChatCog(commands.Cog):
             log.info("Discordへ投稿 text_len=%s image=%s", len(reply.text or ""), bool(reply.image))
         else:
             log.warning("Discordへ投稿しませんでした reason=send-failed text_len=%s", len(reply.text or ""))
-
-    async def _send_interaction(self, interaction: discord.Interaction, reply: ChatReply) -> None:
-        file = discord.File(io.BytesIO(reply.image), filename=reply.filename) if reply.image else None
-        if not (reply.text or "").strip() and file is None:
-            log.warning("Discordへ投稿しませんでした reason=empty text_len=0")
-            return
-        await deliver_interaction(interaction, reply.text, allowed_mentions=SILENT_MENTIONS, file=file)
-        log.info("Discordへ投稿 text_len=%s image=%s", len(reply.text or ""), bool(reply.image))
 
     async def _recent(self, channel, skip_message_id: int | None, history, reply_message=None) -> list[tuple[str, str]]:
         settings = self.bot.settings
