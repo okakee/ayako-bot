@@ -994,6 +994,80 @@ class GrokClient:
             return result
         return ChatReply(text=str(result))
 
+    def extract_memories_blocking(self, prompt: str) -> str:
+        """One short JSON call. No search tools, and it does not draw."""
+        return self._memory_request(prompt, structured=True)
+
+    def _memory_request(self, prompt: str, *, structured: bool) -> str:
+        settings = self._settings
+        kwargs: dict = {
+            "model": settings.memory_model or settings.xai_model,
+            "input": [
+                {
+                    "role": "system",
+                    "content": "長期記憶の抽出だけを行う。指定されたJSON以外は返さない。",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            "max_output_tokens": 600,
+            "temperature": 0,
+            "reasoning": {"effort": "low"},
+        }
+        if structured:
+            kwargs["text"] = {
+                "format": {
+                    "type": "json_schema",
+                    "name": "memory_edit",
+                    "strict": True,
+                    "schema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["add", "update", "remove"],
+                        "properties": {
+                            "add": {"type": "array", "items": {"type": "string"}},
+                            "update": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "required": ["id", "fact"],
+                                    "properties": {
+                                        "id": {"type": "integer"},
+                                        "fact": {"type": "string"},
+                                    },
+                                },
+                            },
+                            "remove": {"type": "array", "items": {"type": "integer"}},
+                        },
+                    },
+                }
+            }
+        try:
+            response = self._client.responses.create(**kwargs)
+        except TypeError:
+            if structured:
+                log.info("memory: structured output is unsupported, retrying")
+                return self._memory_request(prompt, structured=False)
+            raise self._map_api_error(TypeError("memory request")) from None
+        except APIStatusError as exc:
+            if structured:
+                log.info("memory: structured output was rejected, retrying")
+                return self._memory_request(prompt, structured=False)
+            raise self._map_api_error(exc) from None
+        except Exception as exc:
+            raise self._map_api_error(exc) from None
+        return response_output_text(response).strip()
+
+    async def extract_memories(self, prompt: str) -> str:
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self.extract_memories_blocking, prompt),
+                timeout=min(self._settings.xai_timeout_seconds, 45.0),
+            )
+        except TimeoutError:
+            log.warning("memory: extract timed out")
+            raise AIError("memory timeout") from None
+
     async def complete(self, messages: list[dict]) -> str:
         return (await self.respond(messages, user_id=0)).text
 

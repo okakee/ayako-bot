@@ -213,8 +213,11 @@ def build_api_messages(
     user_text: str,
     images: list[str] | None = None,
     allow_image_tool: bool = False,
+    user_memory: str = "",
 ) -> list[dict]:
     system = apply_image_tool_rule(apply_search_conduct(system_prompt), enabled=allow_image_tool)
+    if user_memory.strip():
+        system = f"{system}\n\n{user_memory.strip()}"
     messages: list[dict] = [{"role": "system", "content": system}]
     for turn in history:
         if turn.role == "assistant":

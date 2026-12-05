@@ -67,6 +67,10 @@ class Settings:
     recent_channel_messages: int
     context_minutes: int
     context_chars: int
+    memory_enabled: bool
+    memory_max_facts: int
+    memory_max_chars: int
+    memory_model: str
     rate_limit_user_count: int
     rate_limit_user_window_seconds: float
     rate_limit_channel_count: int
@@ -126,6 +130,10 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         recent_channel_messages=_context_messages(env),
         context_minutes=_int(env, "CONTEXT_MINUTES", 30, minimum=0, maximum=240),
         context_chars=_int(env, "CONTEXT_CHARS", 4000, minimum=200, maximum=20000),
+        memory_enabled=_bool(env, "MEMORY_ENABLED", True),
+        memory_max_facts=_int(env, "MEMORY_MAX_FACTS", 30, minimum=1, maximum=100),
+        memory_max_chars=_int(env, "MEMORY_MAX_CHARS", 2000, minimum=200, maximum=20000),
+        memory_model=env.get("MEMORY_MODEL", "").strip(),
         rate_limit_user_count=_int(env, "RATE_LIMIT_USER_COUNT", 6, minimum=1, maximum=100),
         rate_limit_user_window_seconds=_float(
             env, "RATE_LIMIT_USER_WINDOW_SECONDS", 60.0, minimum=1.0, maximum=3600.0

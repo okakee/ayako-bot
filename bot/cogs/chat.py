@@ -22,6 +22,19 @@ from bot.context import (
     trim_history,
 )
 from bot.guards import can_manage, reject_if_not_allowed
+from bot.memory import (
+    cap_memory_facts,
+    extraction_prompt,
+    forget_reply,
+    format_memory_background,
+    list_reply,
+    memories_matching,
+    memory_log_line,
+    parse_memory_command,
+    parse_memory_response,
+    plan_changes,
+    schedule_background,
+)
 from bot.helptext import help_text
 from bot.messaging import SILENT_MENTIONS, deliver_channel, deliver_interaction
 from bot.ratelimit import rate_limit_message
@@ -118,6 +131,11 @@ class ChatCog(commands.Cog):
             bot_id,
             managed_role_ids_from_message(message, bot_id),
         )
+        command = parse_memory_command(text) if self.bot.settings.memory_enabled else None
+        if command is not None and message.guild is not None:
+            reply_text = await self._memory_command(message.guild.id, message.author.id, command)
+            await deliver_channel(message.channel, reply_text, reply_to=message, allowed_mentions=SILENT_MENTIONS)
+            return
         replied = await self._resolve_reference(message)
         images = await self._images_from_message(message, text, replied)
         if not text and images.accepted == 0:
@@ -139,6 +157,7 @@ class ChatCog(commands.Cog):
                     skip_message_id=message.id,
                     images=images,
                     reply_message=replied,
+                    guild_id=message.guild.id if message.guild is not None else None,
                     on_search=self._search_hook(send_ack, text or str(message.id)),
                     on_image=self._image_hook(send_ack, text or str(message.id)),
                 )
@@ -236,6 +255,17 @@ class ChatCog(commands.Cog):
         if await reject_if_not_allowed(interaction):
             return
         question = question.strip()
+        if (
+            question
+            and attachment is None
+            and self.bot.settings.memory_enabled
+            and interaction.guild_id is not None
+        ):
+            command = parse_memory_command(question)
+            if command is not None:
+                reply_text = await self._memory_command(interaction.guild_id, interaction.user.id, command)
+                await interaction.response.send_message(reply_text, ephemeral=True)
+                return
         if not question and attachment is None:
             await interaction.response.send_message("質問を書いてください。", ephemeral=True)
             return
@@ -268,6 +298,7 @@ class ChatCog(commands.Cog):
                     text=question,
                     skip_message_id=None,
                     images=images,
+                    guild_id=interaction.guild_id,
                     on_search=self._search_hook(send_ack, question or str(interaction.user.id)),
                     on_image=self._image_hook(send_ack, question or str(interaction.user.id)),
                 )
@@ -332,6 +363,7 @@ class ChatCog(commands.Cog):
         skip_message_id: int | None,
         images: ImageBatch | None = None,
         reply_message=None,
+        guild_id: int | None = None,
         on_search=None,
         on_image=None,
     ) -> ChatReply:
@@ -353,6 +385,7 @@ class ChatCog(commands.Cog):
         if batch.truncated:
             model_text = f"{model_text}\n（画像は{MAX_IMAGES}枚まで見た）".strip()
         draw_request = settings.enable_image_gen and explicit_draw_request(text)
+        remembered = await self._speaker_memories(guild_id, user_id)
         messages = build_api_messages(
             system_prompt=settings.system_prompt,
             history=history,
@@ -361,6 +394,7 @@ class ChatCog(commands.Cog):
             user_text=model_text,
             images=batch.data_urls or None,
             allow_image_tool=draw_request,
+            user_memory=format_memory_background(remembered),
         )
         reply = await self.bot.ai.respond(
             messages,
@@ -379,7 +413,107 @@ class ChatCog(commands.Cog):
             memory_user_text(text, batch.accepted),
             visible,
         )
+        self._schedule_memory(
+            guild_id=guild_id,
+            user_id=user_id,
+            author_name=author_name,
+            user_text=model_text,
+            reply_text=visible,
+            recent=recent,
+        )
         return ChatReply(text=visible, image=reply.image, filename=reply.filename, searched=reply.searched)
+
+    async def _speaker_memories(self, guild_id: int | None, user_id: int) -> list[str]:
+        settings = self.bot.settings
+        if not settings.memory_enabled or guild_id is None:
+            return []
+        stored = await self.bot.db.list_memories(guild_id, user_id)
+        return cap_memory_facts(
+            [item.fact for item in stored],
+            max_facts=settings.memory_max_facts,
+            max_chars=settings.memory_max_chars,
+        )
+
+    async def _memory_command(self, guild_id: int, user_id: int, command) -> str:
+        stored = await self.bot.db.list_memories(guild_id, user_id)
+        if command.kind == "list":
+            shown = cap_memory_facts(
+                [item.fact for item in stored],
+                max_facts=self.bot.settings.memory_max_facts,
+                max_chars=self.bot.settings.memory_max_chars,
+            )
+            return list_reply(shown)
+        if command.kind == "forget_all":
+            deleted = await self.bot.db.delete_all_memories(guild_id, user_id)
+            if deleted:
+                log.info(memory_log_line(0, deleted, user_id))
+            return forget_reply(deleted, all_of_them=True)
+        matched = memories_matching(stored, command.query)
+        deleted = await self.bot.db.delete_memories(guild_id, user_id, [item.id for item in matched])
+        if deleted:
+            log.info(memory_log_line(0, deleted, user_id))
+        return forget_reply(deleted, all_of_them=False)
+
+    def _schedule_memory(
+        self,
+        *,
+        guild_id: int | None,
+        user_id: int,
+        author_name: str,
+        user_text: str,
+        reply_text: str,
+        recent: list[tuple[str, str]],
+    ) -> None:
+        settings = self.bot.settings
+        if not settings.memory_enabled or guild_id is None or not (user_text or "").strip():
+            return
+        schedule_background(
+            self._extract_memory(
+                guild_id=guild_id,
+                user_id=user_id,
+                author_name=author_name,
+                user_text=user_text,
+                reply_text=reply_text,
+                recent=recent,
+            )
+        )
+
+    async def _extract_memory(
+        self,
+        *,
+        guild_id: int,
+        user_id: int,
+        author_name: str,
+        user_text: str,
+        reply_text: str,
+        recent: list[tuple[str, str]],
+    ) -> None:
+        try:
+            existing = await self.bot.db.list_memories(guild_id, user_id)
+            prompt = extraction_prompt(
+                author_name=author_name,
+                user_text=user_text,
+                reply_text=reply_text,
+                recent=recent,
+                existing=existing[: self.bot.settings.memory_max_facts],
+            )
+            raw = await self.bot.ai.extract_memories(prompt)
+            proposed = parse_memory_response(raw)
+            plan = plan_changes(existing, proposed)
+            if plan.skipped_sensitive:
+                log.info("memory: skipped sensitive (user=%s) count=%s", user_id, plan.skipped_sensitive)
+            if not plan.add and not plan.update and not plan.remove:
+                return
+            added, removed = await self.bot.db.apply_memory_plan(
+                guild_id,
+                user_id,
+                plan,
+                max_facts=self.bot.settings.memory_max_facts,
+            )
+            if added or removed or plan.update:
+                log.info(memory_log_line(added, removed, user_id))
+        except Exception as exc:
+            log.warning("memory: extract failed (user=%s) type=%s", user_id, type(exc).__name__)
 
     def _search_hook(self, send, seed: str):
         loop = asyncio.get_running_loop()

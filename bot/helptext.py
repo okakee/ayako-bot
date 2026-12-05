@@ -7,6 +7,7 @@ def help_text(*, enable_recruit: bool, enable_schedule: bool, enable_image_gen: 
         "・このボットをメンションするか、ボットのメッセージに返信すると会話できます",
         "・`/ask` または `/chat` で質問できます",
         "・`/reset` で、このチャンネルでの自分の会話メモリを消せます",
+        "・「何を覚えてる？」で長く覚えていることを見られます。「〇〇は忘れて」「全部忘れて」で消せます",
         "・`/ヘルプ` でこの説明を再表示します",
     ]
     if enable_image_gen:

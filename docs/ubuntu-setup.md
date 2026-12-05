@@ -127,6 +127,9 @@ LOG_LEVEL=INFO
 CONTEXT_MESSAGES=15
 CONTEXT_MINUTES=30
 CONTEXT_CHARS=4000
+MEMORY_ENABLED=true
+MEMORY_MAX_FACTS=30
+MEMORY_MAX_CHARS=2000
 ENABLE_WEB_SEARCH=true
 ENABLE_X_SEARCH=true
 XAI_MAX_TOOL_CALLS=5
@@ -142,6 +145,8 @@ XAI_VISION_MODEL=
 sudo -u ayako vim /opt/ayako-bot/persona.txt
 sudo chown ayako:ayako /opt/ayako-bot/persona.txt
 ```
+
+長期の記憶は、起動時に `memories` 表が無ければ作ります。`.env` に足さなくても、`MEMORY_ENABLED` の初期値はオンです。`MEMORY_MODEL` を空のままにすると、会話と同じ `XAI_MODEL` を低い推論で使います。パスワードや電話番号のようなものは保存しません。`何を覚えてる？`、`〇〇は忘れて`、`全部忘れて` で本人が確認・削除できます。`/reset` は直近の会話だけで、長期の記憶は残ります。
 
 ## 3. 動作確認して常駐させる
 

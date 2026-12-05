@@ -32,6 +32,10 @@ def test_defaults_are_a_general_japanese_assistant():
     assert settings.enable_image_gen is True
     assert settings.xai_image_model == "grok-imagine-image-2.0"
     assert settings.image_gen_daily_limit == 20
+    assert settings.memory_enabled is True
+    assert settings.memory_max_facts == 30
+    assert settings.memory_max_chars == 2000
+    assert settings.memory_model == ""
     assert settings.allowed_guild_ids == frozenset({10, 20})
     assert settings.enable_recruit is False
     assert settings.enable_schedule is False

@@ -10,6 +10,7 @@ from typing import TypeVar
 
 from bot.clock import dump_dt, load_dt
 from bot.context import HistoryTurn
+from bot.memory import MemoryFact, MemoryPlan
 from bot.logic.errors import ActionError
 from bot.logic.poll import CONFIRMED, OPEN as POLL_OPEN, Poll, Slot, Vote
 from bot.logic.recruit import Recruitment, Participant
@@ -85,6 +86,16 @@ CREATE TABLE IF NOT EXISTS poll_votes (
     display_name TEXT NOT NULL,
     PRIMARY KEY (poll_id, slot_index, user_id)
 );
+
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    fact TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(guild_id, user_id, updated_at);
 """
 
 KEEP_TURNS = 50
@@ -316,6 +327,99 @@ class Database:
                 (CONFIRMED, due_before, due_after),
             ).fetchall()
             return [loaded for row in rows if (loaded := self._load_poll(int(row["id"])))]
+
+    def list_memories(self, guild_id: int, user_id: int) -> list[MemoryFact]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, guild_id, user_id, fact FROM memories
+                WHERE guild_id = ? AND user_id = ?
+                ORDER BY updated_at DESC, id DESC
+                """,
+                (guild_id, user_id),
+            ).fetchall()
+        return [
+            MemoryFact(id=row["id"], guild_id=row["guild_id"], user_id=row["user_id"], fact=row["fact"])
+            for row in rows
+        ]
+
+    def apply_memory_plan(
+        self,
+        guild_id: int,
+        user_id: int,
+        plan: MemoryPlan,
+        *,
+        max_facts: int,
+    ) -> tuple[int, int]:
+        now = dump_dt(datetime.now(timezone.utc))
+        added = 0
+        removed = 0
+        with self._lock, self._txn():
+            for memory_id in plan.remove:
+                cursor = self._conn.execute(
+                    "DELETE FROM memories WHERE id = ? AND guild_id = ? AND user_id = ?",
+                    (memory_id, guild_id, user_id),
+                )
+                removed += int(cursor.rowcount)
+            for memory_id, fact in plan.update:
+                self._conn.execute(
+                    """
+                    UPDATE memories SET fact = ?, updated_at = ?
+                    WHERE id = ? AND guild_id = ? AND user_id = ?
+                    """,
+                    (fact, now, memory_id, guild_id, user_id),
+                )
+            for fact in plan.add:
+                existing = self._conn.execute(
+                    "SELECT id FROM memories WHERE guild_id = ? AND user_id = ? AND fact = ?",
+                    (guild_id, user_id, fact),
+                ).fetchone()
+                if existing is not None:
+                    continue
+                self._conn.execute(
+                    """
+                    INSERT INTO memories (guild_id, user_id, fact, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (guild_id, user_id, fact, now, now),
+                )
+                added += 1
+            rows = self._conn.execute(
+                """
+                SELECT id FROM memories
+                WHERE guild_id = ? AND user_id = ?
+                ORDER BY updated_at DESC, id DESC
+                """,
+                (guild_id, user_id),
+            ).fetchall()
+            extra = [row["id"] for row in rows[max_facts:]]
+            if extra:
+                marks = ",".join("?" * len(extra))
+                cursor = self._conn.execute(
+                    f"DELETE FROM memories WHERE guild_id = ? AND user_id = ? AND id IN ({marks})",
+                    (guild_id, user_id, *extra),
+                )
+                removed += int(cursor.rowcount)
+        return added, removed
+
+    def delete_memories(self, guild_id: int, user_id: int, memory_ids: list[int]) -> int:
+        if not memory_ids:
+            return 0
+        marks = ",".join("?" * len(memory_ids))
+        with self._lock, self._txn():
+            cursor = self._conn.execute(
+                f"DELETE FROM memories WHERE guild_id = ? AND user_id = ? AND id IN ({marks})",
+                (guild_id, user_id, *memory_ids),
+            )
+            return int(cursor.rowcount)
+
+    def delete_all_memories(self, guild_id: int, user_id: int) -> int:
+        with self._lock, self._txn():
+            cursor = self._conn.execute(
+                "DELETE FROM memories WHERE guild_id = ? AND user_id = ?",
+                (guild_id, user_id),
+            )
+            return int(cursor.rowcount)
 
     def mutate_poll(self, poll_id: int, mutator: Callable[[Poll], T]) -> tuple[Poll, T]:
         with self._lock, self._txn():
